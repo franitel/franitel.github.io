@@ -5,12 +5,13 @@
 <meta charset="" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Deploy Docker Swarm cluster multi-master.</title>
-<meta name="description" content="Un espacio para compartir">
+<meta name="description" content="Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath.">
 
 <link rel="profile" href="http://gmpg.org/xfn/11" />
 <link rel="stylesheet" href="//netdna.bootstrapcdn.com/bootstrap/3.1.1/css/bootstrap.min.css">
 <link rel="stylesheet" href="//netdna.bootstrapcdn.com/font-awesome/4.6.3/css/font-awesome.css">
 <link rel="stylesheet" type="text/css" media="all" href="/css/style.css" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/modern.css?v=7" />
 <link rel="stylesheet" type="text/css" media="all" href="/css/jquery.mmenu.all.css" />
 <link rel="stylesheet" href="/css/highlightjs.piperita.css">
 
@@ -46,7 +47,7 @@
 
     <nav id="my-menu">
   <div>
-    <p>Sysops Blog</p>
+    <p>AI Systems Engineer</p>
     <ul class="pages">
       <li><a href="/"><i class="fa fa-home"></i> Home</a></li>
       <li><a href="/posts/"><i class="fa fa-archive"></i>All Posts</a></li>
@@ -121,49 +122,49 @@
 
 <h4 id="system-resources">System Resources</h4>
 <p>we need 3 centos 7 with the following configuration:</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1  --&gt;  172.26.12.1
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1  --&gt;  172.26.12.1
 swarm2  --&gt;  172.26.12.2
 swarm3  --&gt;  172.26.12.3
 </code></pre></div></div>
 <h4 id="install-docker-ce-in-all-servers">Install docker-ce in all servers</h4>
 
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarmX#&gt; sudo yum remove docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarmX#&gt; sudo yum remove docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine
 swarmX#&gt; sudo yum install -y yum-utils device-mapper-persistent-data lvm2
 swarmX#&gt; sudo yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
 swarmX#&gt; sudo yum install docker-ce
 </code></pre></div></div>
 
 <h4 id="initialize-the-cluster-in-swarm1">Initialize the cluster in swarm1</h4>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt;   docker swarm init --advertise-addr 172.26.12.1
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt;   docker swarm init --advertise-addr 172.26.12.1
 </code></pre></div></div>
 
 <h4 id="show-the-tokens">Show the tokens</h4>
 
 <p>worker token</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt;  docker swarm join-token worker
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt;  docker swarm join-token worker
 </code></pre></div></div>
 
 <p>master token</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt;  docker swarm join-token manager
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt;  docker swarm join-token manager
 </code></pre></div></div>
 
 <h4 id="join-nodes-using-the-master-token--run-in-swarm2-and-swarm3">Join nodes using the master token. ( Run in swarm2 and swarm3)</h4>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm2#&gt; docker swarm join --token SWMTKN-1-4pipgzprgeee73d8h3hwwakp3dx6aes6dsgqs
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm2#&gt; docker swarm join --token SWMTKN-1-4pipgzprgeee73d8h3hwwakp3dx6aes6dsgqs
 
 swarm3#&gt; docker swarm join --token SWMTKN-1-4pipgzprgeee73d8h3hwwakp3dx6aes6dsgqs
 </code></pre></div></div>
 
 <h4 id="check-nodes-in-the-cluster">check nodes in the cluster</h4>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt; docker node ls
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt; docker node ls
 </code></pre></div></div>
 
 <h4 id="deploy-a-service-in-cluster-swarm">Deploy a service in cluster swarm</h4>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt; docker service create --replicas 3 -p 80:80 --name web1 serviceName nginx
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt; docker service create --replicas 3 -p 80:80 --name web1 serviceName nginx
 </code></pre></div></div>
 
 <h4 id="check-the-service">Check the service</h4>
 
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt; docker service ls
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm1#&gt; docker service ls
 swarm1#&gt; docker service ps web1
 </code></pre></div></div>
 
@@ -204,16 +205,16 @@ swarm1#&gt; docker service ps web1
       <div class="content-panel related clearfix">
         
         <div class="related-header">
-          <a href="/openshift/2018/12/15/openshift-deploy-app/">Next Reading</a>
+          <a href="/ai/2026/12/16/speeding-up-local-llms/">Next Reading</a>
         </div>
           <div class="title">
-            <a href="/openshift/2018/12/15/openshift-deploy-app/">Openshift: Create project, Deploy and Expose an APP.</a>
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</a>
           </div>
           <div class="excerpt">
              
-              .
+              The techniques that actually make local models fast and usable — speculative decoding (MTP, DFlash2), vision (mmproj), MoE offload, and the memory knobs — with measured numbers.
              
-            <a href="/openshift/2018/12/15/openshift-deploy-app/">... continue reading</a>
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">... continue reading</a>
           </div>
         
         <hr />

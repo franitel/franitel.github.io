@@ -1,13 +1,943 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
   <channel>
-    <title>Sysops Blog</title>
-    <description>Un espacio para compartir</description>
+    <title>AI Systems Engineer</title>
+    <description>Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath.</description>
     <link>/</link>
     <atom:link href="/feed.xml" rel="self" type="application/rss+xml" />
-    <pubDate>Thu, 21 Feb 2019 11:24:24 +0100</pubDate>
-    <lastBuildDate>Thu, 21 Feb 2019 11:24:24 +0100</lastBuildDate>
-    <generator>Jekyll v3.1.6</generator>
+    <pubDate>Fri, 18 Dec 2026 20:06:09 +0100</pubDate>
+    <lastBuildDate>Fri, 18 Dec 2026 20:06:09 +0100</lastBuildDate>
+    <generator>Jekyll v4.4.1</generator>
+    
+      <item>
+        <title>Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</title>
+        <description>&lt;h2 id=&quot;tldr&quot;&gt;TL;DR&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;strong&gt;MTP is the drafter that wins&lt;/strong&gt; on my card: ~104–110 tok/s vs ~62 baseline (+68–77%) for ~0.6 GiB of extra VRAM.&lt;/li&gt;
+  &lt;li&gt;DFlash2 accepts more tokens per step but lands &lt;em&gt;below&lt;/em&gt; MTP here — pick by measuring on your own hardware.&lt;/li&gt;
+  &lt;li&gt;Decode is RAM-bandwidth-bound, so the memory knobs (KV type, resident KV, expert cache) matter as much as the drafter.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;h2 id=&quot;the-bottleneck&quot;&gt;The bottleneck&lt;/h2&gt;
+
+&lt;p&gt;A local model is slow for one reason: every generated token re-reads the weights from memory. Speed is bounded by &lt;strong&gt;memory bandwidth&lt;/strong&gt;, not raw compute. So the useful techniques either produce more tokens per weight-read, or move less data per token.&lt;/p&gt;
+
+&lt;h2 id=&quot;speculative-decoding-the-big-lever&quot;&gt;Speculative decoding: the big lever&lt;/h2&gt;
+
+&lt;p&gt;A cheap &lt;strong&gt;drafter&lt;/strong&gt; guesses several tokens ahead; the big &lt;strong&gt;target&lt;/strong&gt; verifies them in one pass. Every guess the target agrees with becomes real. The output is what the target would have written anyway — &lt;strong&gt;lossless&lt;/strong&gt; — just faster, because checking eight tokens costs barely more than writing one.&lt;/p&gt;
+
+&lt;p&gt;&lt;img src=&quot;/images/speculative-family.svg&quot; alt=&quot;Speculative decoding family&quot; /&gt;&lt;/p&gt;
+
+&lt;h3 id=&quot;mtp-multi-token-prediction&quot;&gt;MTP (Multi-Token Prediction)&lt;/h3&gt;
+
+&lt;p&gt;Some models ship &lt;strong&gt;MTP heads&lt;/strong&gt; trained alongside the main model. In llama.cpp:&lt;/p&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-server &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-c&lt;/span&gt; 131072 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;se&quot;&gt;\&lt;/span&gt;
+  &lt;span class=&quot;nt&quot;&gt;--spec-type&lt;/span&gt; draft-mtp &lt;span class=&quot;nt&quot;&gt;--spec-draft-n-max&lt;/span&gt; 3
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--spec-type&lt;/code&gt; accepts &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;draft-mtp&lt;/code&gt;, &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;draft-dflash2&lt;/code&gt;, &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;ngram-*&lt;/code&gt;, &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;none&lt;/code&gt;. The window is &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--spec-draft-n-max&lt;/code&gt; (older builds used &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--draft-max&lt;/code&gt;, now removed).&lt;/p&gt;
+
+&lt;h3 id=&quot;my-machine-my-numbers-measured-by-me&quot;&gt;My machine, my numbers (measured by me)&lt;/h3&gt;
+
+&lt;p&gt;RTX 4060 Laptop 8 GiB + Ryzen 7 7435HS + 32 GB RAM, Qwen4-35B-A3B Swift IQ2_S (GSQ-RCO), 128k context, KV int8, expert cache on, PLE table in RAM. &lt;strong&gt;These are my measurements, not community numbers&lt;/strong&gt; — community tables are for 24 GiB+ GPUs and do not transfer.&lt;/p&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;Drafter&lt;/th&gt;
+      &lt;th&gt;decode tok/s&lt;/th&gt;
+      &lt;th&gt;prefill tok/s&lt;/th&gt;
+      &lt;th&gt;extra VRAM&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;none (baseline)&lt;/td&gt;
+      &lt;td&gt;~62&lt;/td&gt;
+      &lt;td&gt;~1000&lt;/td&gt;
+      &lt;td&gt;—&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;&lt;strong&gt;MTP&lt;/strong&gt; (built-in heads, spec 3)&lt;/td&gt;
+      &lt;td&gt;&lt;strong&gt;~104–110&lt;/strong&gt;&lt;/td&gt;
+      &lt;td&gt;~1000–1400&lt;/td&gt;
+      &lt;td&gt;+0.6 GiB&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;DFlash2 (RadixArk selq4 draft)&lt;/td&gt;
+      &lt;td&gt;~82–93&lt;/td&gt;
+      &lt;td&gt;~1000&lt;/td&gt;
+      &lt;td&gt;+405 MiB&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;p&gt;MTP wins on my card: &lt;strong&gt;+68–77% over baseline&lt;/strong&gt; for almost no VRAM. DFlash2 proposes more tokens that get accepted (78–87% acceptance, measured by me), but its decode lands &lt;strong&gt;below&lt;/strong&gt; MTP here.&lt;/p&gt;
+
+&lt;p&gt;Context scaling on my card (MTP, measured):&lt;/p&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;Context&lt;/th&gt;
+      &lt;th&gt;decode&lt;/th&gt;
+      &lt;th&gt;prefill&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;128k&lt;/td&gt;
+      &lt;td&gt;~104–110&lt;/td&gt;
+      &lt;td&gt;~1000–1400&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;192k&lt;/td&gt;
+      &lt;td&gt;~82–90&lt;/td&gt;
+      &lt;td&gt;~860&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;256k&lt;/td&gt;
+      &lt;td&gt;~81–88&lt;/td&gt;
+      &lt;td&gt;~710&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;p&gt;Two caveats I measured myself: MTP speeds &lt;strong&gt;generation&lt;/strong&gt;, not prompt processing; and dropping the resident KV costs ~20 tok/s at 128k. Deep draft windows (n-max 5+) can &lt;em&gt;slow things down&lt;/em&gt; as more guesses get rejected.&lt;/p&gt;
+
+&lt;h3 id=&quot;dflash2&quot;&gt;DFlash2&lt;/h3&gt;
+
+&lt;p&gt;DFlash2 is a different drafter: a small &lt;strong&gt;block-diffusion&lt;/strong&gt; model (~395M params for the Qwen4 variant) that reads the target’s hidden states and proposes a block of 8 tokens (anchor + 7) in one parallel pass.&lt;/p&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-server &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; target.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-c&lt;/span&gt; 131072 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;se&quot;&gt;\&lt;/span&gt;
+  &lt;span class=&quot;nt&quot;&gt;--spec-type&lt;/span&gt; draft-dflash2 &lt;span class=&quot;nt&quot;&gt;--spec-draft-model&lt;/span&gt; dflash2.q4_0-selq4.gguf &lt;span class=&quot;nt&quot;&gt;--spec-draft-n-max&lt;/span&gt; 2
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;Or pull a draft straight from Hugging Face with &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--spec-draft-hf &amp;lt;user&amp;gt;/&amp;lt;model&amp;gt;[:quant]&lt;/code&gt;.&lt;/p&gt;
+
+&lt;p&gt;&lt;strong&gt;External numbers (not mine):&lt;/strong&gt; reported acceptance length AL = 4.35 at T=1.0 and 4.66 greedy, pooled over 2,430 calls; on an A100 with a 4-bit Qwen-class model, baseline 47.9 → &lt;strong&gt;138.5 with DFlash2&lt;/strong&gt; vs &lt;strong&gt;109.1 with MTP&lt;/strong&gt;. On AMD Strix Halo (external, Dec 2026): 63.99 → 109.50 with DFlash2.&lt;/p&gt;
+
+&lt;p&gt;On &lt;strong&gt;my&lt;/strong&gt; 4060 the ranking flips: DFlash2 ~82–93 vs MTP ~104–110. &lt;strong&gt;Pick the drafter by measuring on your own hardware.&lt;/strong&gt; DFlash2 and MTP are alternatives — one drafter per server, they don’t stack.&lt;/p&gt;
+
+&lt;p&gt;Draft repos (open source): &lt;a href=&quot;https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2&quot;&gt;RadixArk/Qwen4-35B-A3B-Dflash2&lt;/a&gt;, &lt;a href=&quot;https://huggingface.co/incoai/Qwen4-35B-A3B-DFlash2&quot;&gt;incoai/Qwen4-35B-A3B-DFlash2&lt;/a&gt;.&lt;/p&gt;
+
+&lt;h3 id=&quot;draft-models-and-n-grams&quot;&gt;Draft models and n-grams&lt;/h3&gt;
+
+&lt;p&gt;External draft models and n-gram lookup are usually &lt;em&gt;worse&lt;/em&gt; than MTP for these models. MTP wins because its heads are trained with the target.&lt;/p&gt;
+
+&lt;h2 id=&quot;mmproj-vision-models-need-two-files&quot;&gt;mmproj: vision models need two files&lt;/h2&gt;
+
+&lt;p&gt;A vision model is &lt;strong&gt;two GGUF files&lt;/strong&gt;: the language model and the &lt;strong&gt;mmproj&lt;/strong&gt;, which holds the vision encoder plus the projector mapping image embeddings into the LLM’s token space.&lt;/p&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-server &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;--mmproj&lt;/span&gt; mmproj.gguf &lt;span class=&quot;nt&quot;&gt;-c&lt;/span&gt; 131072 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;-ctk&lt;/span&gt; q8_0
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-hf&lt;/code&gt; auto-loads the matching projector; &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--no-mmproj&lt;/code&gt; disables it; &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--no-mmproj-offload&lt;/code&gt; keeps it on CPU when VRAM is tight.&lt;/li&gt;
+  &lt;li&gt;The projector must match the &lt;strong&gt;same architecture&lt;/strong&gt; — a mismatched one is a broken setup you only find after the download.&lt;/li&gt;
+  &lt;li&gt;Budget: ~0.6–2.5 GB, and one image can expand to &lt;strong&gt;256–2000+ context tokens&lt;/strong&gt;. Keep &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-c&lt;/code&gt; large and quantize the KV (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ctk q8_0&lt;/code&gt;).&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;h2 id=&quot;moe-offload-fit-a-35b-in-8-gb-vram&quot;&gt;MoE offload: fit a 35B in 8 GB VRAM&lt;/h2&gt;
+
+&lt;p&gt;Only ~3B of 35B params are active per token. Keep dense/shared parts and active experts on GPU, push the expert pool to RAM:&lt;/p&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-server &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-c&lt;/span&gt; 131072 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;-ctk&lt;/span&gt; q8_0
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;&lt;img src=&quot;/images/moe-offload.svg&quot; alt=&quot;MoE offload&quot; /&gt;&lt;/p&gt;
+
+&lt;p&gt;My measured split (IQ2_S): ~7.3 GiB VRAM, ~20 GiB RAM + PLE table (11.5 GB) + pinned KV (2.6 GiB at 256k). Speed is RAM-bandwidth-bound — fine for chat and agentic work, not for batch throughput. Full guide: &lt;a href=&quot;/ai/2026/12/05/running-a-35b-moe-locally/&quot;&gt;Running a 35B MoE locally&lt;/a&gt;.&lt;/p&gt;
+
+&lt;h2 id=&quot;the-memory-knobs&quot;&gt;The memory knobs&lt;/h2&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;Knob&lt;/th&gt;
+      &lt;th&gt;Flag&lt;/th&gt;
+      &lt;th&gt;What it does&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;MoE offload&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ncmoe N&lt;/code&gt; / &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-cmoe&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;Experts to RAM (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-cmoe&lt;/code&gt; = all)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;KV cache&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ctk q8_0 -ctv q8_0&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;Shrinks cache so long contexts fit&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Flash attention&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-fa on&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;Cheaper attention, needed for long context&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Auto-fit&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-fit on&lt;/code&gt; / &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-fit-ctx N&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;Avoids OOM when VRAM is shared&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Expert cache&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--moe-cache-mib auto&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;Keeps hot experts in VRAM&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Batch&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-b&lt;/code&gt; / &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ub&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;Bigger batches help prompt processing&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;h2 id=&quot;which-technique-for-which-machine&quot;&gt;Which technique for which machine&lt;/h2&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;Situation&lt;/th&gt;
+      &lt;th&gt;Reach for&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Big model, spare VRAM, want speed&lt;/td&gt;
+      &lt;td&gt;MTP (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--spec-type draft-mtp&lt;/code&gt;, n-max 2–3)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Big model, max tokens/step&lt;/td&gt;
+      &lt;td&gt;DFlash2 (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;--spec-type draft-dflash2&lt;/code&gt;)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Vision input&lt;/td&gt;
+      &lt;td&gt;mmproj (two GGUFs, large &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-c&lt;/code&gt;)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;8 GB VRAM + big RAM&lt;/td&gt;
+      &lt;td&gt;MoE offload (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ncmoe&lt;/code&gt;) + Q4&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Long context on tight VRAM&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ctk q8_0&lt;/code&gt; + &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-fa on&lt;/code&gt;&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;h2 id=&quot;measure-it-yourself&quot;&gt;Measure it yourself&lt;/h2&gt;
+
+&lt;p&gt;Don’t trust my table — get yours in two commands:&lt;/p&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-bench &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;-p&lt;/span&gt; 512 &lt;span class=&quot;nt&quot;&gt;-n&lt;/span&gt; 128
+llama-bench &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;--spec-type&lt;/span&gt; draft-mtp &lt;span class=&quot;nt&quot;&gt;-p&lt;/span&gt; 512 &lt;span class=&quot;nt&quot;&gt;-n&lt;/span&gt; 128
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;Compare decode tok/s with and without the drafter on &lt;em&gt;your&lt;/em&gt; hardware. Numbers are machine- and version-specific, and llama.cpp ships roughly one build per day, so verify before trusting any table — mine included. My configs are on &lt;a href=&quot;https://github.com/franitel&quot;&gt;GitHub&lt;/a&gt;. Related: &lt;a href=&quot;/ai/2026/12/14/llama-cpp-vs-ollama-vs-vllm/&quot;&gt;llama.cpp vs Ollama vs vLLM&lt;/a&gt;.&lt;/p&gt;
+</description>
+        <pubDate>Wed, 16 Dec 2026 00:00:00 +0100</pubDate>
+        <link>/ai/2026/12/16/speeding-up-local-llms/</link>
+        <guid isPermaLink="true">/ai/2026/12/16/speeding-up-local-llms/</guid>
+        
+        <category>llama.cpp</category>
+        
+        <category>speculative-decoding</category>
+        
+        <category>mtp</category>
+        
+        <category>dflash2</category>
+        
+        <category>mmproj</category>
+        
+        <category>local-llm</category>
+        
+        
+        <category>ai</category>
+        
+      </item>
+    
+      <item>
+        <title>llama.cpp vs Ollama vs vLLM: choosing your local OpenAI-compatible server</title>
+        <description>&lt;h2 id=&quot;tldr&quot;&gt;TL;DR&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;All three speak the &lt;strong&gt;OpenAI API&lt;/strong&gt;, so switching between them costs one base URL.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;llama.cpp&lt;/strong&gt; is the only one with a quant ladder and offload flags — the one that makes big MoE models viable on small GPUs.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Ollama&lt;/strong&gt; is the “it just works” option; &lt;strong&gt;vLLM&lt;/strong&gt; wins on concurrency at scale and is usually the wrong tool on 8 GiB.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;&lt;img src=&quot;/images/runtimes.svg&quot; alt=&quot;Server topology&quot; /&gt;&lt;/p&gt;
+
+&lt;h2 id=&quot;why-this-matters&quot;&gt;Why this matters&lt;/h2&gt;
+
+&lt;p&gt;If you run local models, the question is not “which model” first — it is “which server exposes it”. Clients (opencode, scripts, IDEs) don’t care which one sits behind the endpoint. What changes is control, effort, and throughput.&lt;/p&gt;
+
+&lt;p&gt;Cadence matters more than any single version number: llama.cpp ships roughly one build per day, so any version you read in a post is stale within a week. Check the release notes for the build you install.&lt;/p&gt;
+
+&lt;h2 id=&quot;the-comparison&quot;&gt;The comparison&lt;/h2&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt; &lt;/th&gt;
+      &lt;th&gt;llama.cpp&lt;/th&gt;
+      &lt;th&gt;Ollama&lt;/th&gt;
+      &lt;th&gt;vLLM&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Default port&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;:8080/v1&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;:11434/v1&lt;/code&gt;&lt;/td&gt;
+      &lt;td&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;:8000/v1&lt;/code&gt;&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Format focus&lt;/td&gt;
+      &lt;td&gt;GGUF quants (every size)&lt;/td&gt;
+      &lt;td&gt;Curated model library&lt;/td&gt;
+      &lt;td&gt;HF safetensors&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Control&lt;/td&gt;
+      &lt;td&gt;Maximum (flags, offload, MTP)&lt;/td&gt;
+      &lt;td&gt;Minimal (model names)&lt;/td&gt;
+      &lt;td&gt;Serving-grade (batching, PagedAttention)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Best for&lt;/td&gt;
+      &lt;td&gt;Consumer hardware, agentic tooling&lt;/td&gt;
+      &lt;td&gt;“I want it to just work”&lt;/td&gt;
+      &lt;td&gt;Concurrency / throughput on real GPUs&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Effort&lt;/td&gt;
+      &lt;td&gt;Medium (flags matter)&lt;/td&gt;
+      &lt;td&gt;Low&lt;/td&gt;
+      &lt;td&gt;Higher (VRAM-hungry configs)&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;h2 id=&quot;what-you-actually-get-per-server&quot;&gt;What you actually get, per server&lt;/h2&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;Capability&lt;/th&gt;
+      &lt;th&gt;llama.cpp&lt;/th&gt;
+      &lt;th&gt;Ollama&lt;/th&gt;
+      &lt;th&gt;vLLM&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Quant ladder (IQ2_S → Q6)&lt;/td&gt;
+      &lt;td&gt;Yes&lt;/td&gt;
+      &lt;td&gt;Partial (curated quants)&lt;/td&gt;
+      &lt;td&gt;No (safetensors)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;MoE experts to RAM (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ncmoe&lt;/code&gt;)&lt;/td&gt;
+      &lt;td&gt;Yes&lt;/td&gt;
+      &lt;td&gt;No&lt;/td&gt;
+      &lt;td&gt;No&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Speculative drafting (MTP / DFlash2)&lt;/td&gt;
+      &lt;td&gt;Yes&lt;/td&gt;
+      &lt;td&gt;No&lt;/td&gt;
+      &lt;td&gt;Yes (own scheduler)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Continuous batching&lt;/td&gt;
+      &lt;td&gt;Limited&lt;/td&gt;
+      &lt;td&gt;Limited&lt;/td&gt;
+      &lt;td&gt;Yes&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Agentic tool-calling on 8 GiB&lt;/td&gt;
+      &lt;td&gt;Yes, with offload&lt;/td&gt;
+      &lt;td&gt;Yes, small models&lt;/td&gt;
+      &lt;td&gt;Poor on 8 GiB&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;p&gt;Two more open options worth knowing: &lt;strong&gt;LocalAI&lt;/strong&gt; (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;:8080/v1&lt;/code&gt;, drop-in OpenAI shim over many backends) and &lt;strong&gt;Jan&lt;/strong&gt; (desktop app, &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;:1337/v1&lt;/code&gt;). LM Studio is excluded on purpose — it is proprietary, and this blog only recommends open-source software.&lt;/p&gt;
+
+&lt;p&gt;Repos: &lt;a href=&quot;https://github.com/ggml-org/llama.cpp&quot;&gt;ggml-org/llama.cpp&lt;/a&gt;, &lt;a href=&quot;https://github.com/ollama/ollama&quot;&gt;ollama/ollama&lt;/a&gt;, &lt;a href=&quot;https://github.com/vllm-project/vllm&quot;&gt;vllm-project/vllm&lt;/a&gt;, &lt;a href=&quot;https://github.com/mudler/LocalAI&quot;&gt;mudler/LocalAI&lt;/a&gt;, &lt;a href=&quot;https://github.com/jan-io/jan&quot;&gt;jan-io/jan&lt;/a&gt;.&lt;/p&gt;
+
+&lt;h2 id=&quot;honesty-about-numbers&quot;&gt;Honesty about numbers&lt;/h2&gt;
+
+&lt;p&gt;The only throughput figures I have &lt;strong&gt;measured myself&lt;/strong&gt; are llama.cpp on my rig (8 GiB VRAM + 32 GB RAM, 35B MoE): ~62 tok/s baseline, ~104–110 with MTP, ~1000–1400 prefill at 128k. I have &lt;strong&gt;not&lt;/strong&gt; measured Ollama or vLLM on this hardware, so I don’t quote speed for them — the tables above are about capabilities, not throughput.&lt;/p&gt;
+
+&lt;h2 id=&quot;how-i-pick&quot;&gt;How I pick&lt;/h2&gt;
+
+&lt;ol&gt;
+  &lt;li&gt;&lt;strong&gt;Consumer hardware, 8GB VRAM + RAM offload&lt;/strong&gt; → llama.cpp.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Simplest possible setup, model management&lt;/strong&gt; → Ollama. Pull, run, done.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Serving many concurrent requests on a real GPU&lt;/strong&gt; → vLLM. Batching and PagedAttention win at scale.&lt;/li&gt;
+&lt;/ol&gt;
+
+&lt;h2 id=&quot;measure-it-yourself&quot;&gt;Measure it yourself&lt;/h2&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;&lt;span class=&quot;c&quot;&gt;# llama.cpp&lt;/span&gt;
+llama-server &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;-c&lt;/span&gt; 131072 &lt;span class=&quot;nt&quot;&gt;--port&lt;/span&gt; 8080
+llama-bench  &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;-p&lt;/span&gt; 512 &lt;span class=&quot;nt&quot;&gt;-n&lt;/span&gt; 128
+
+&lt;span class=&quot;c&quot;&gt;# Ollama (same model, its own port)&lt;/span&gt;
+ollama run &amp;lt;model&amp;gt;          &lt;span class=&quot;c&quot;&gt;# OpenAI shim on :11434&lt;/span&gt;
+
+&lt;span class=&quot;c&quot;&gt;# vLLM&lt;/span&gt;
+vllm serve &amp;lt;hf-model&amp;gt; &lt;span class=&quot;nt&quot;&gt;--port&lt;/span&gt; 8000
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;Point one client at each endpoint and compare tok/s and tool-calling quality on your own hardware.&lt;/p&gt;
+
+&lt;h2 id=&quot;the-practical-takeaway&quot;&gt;The practical takeaway&lt;/h2&gt;
+
+&lt;p&gt;Run llama.cpp as your daily driver and keep the others as alternatives you can switch to with one endpoint change, because everything here is OpenAI-shaped. My server configs are on &lt;a href=&quot;https://github.com/franitel&quot;&gt;GitHub&lt;/a&gt;. Related: &lt;a href=&quot;/ai/2026/12/05/running-a-35b-moe-locally/&quot;&gt;Running a 35B MoE locally&lt;/a&gt;.&lt;/p&gt;
+</description>
+        <pubDate>Mon, 14 Dec 2026 00:00:00 +0100</pubDate>
+        <link>/ai/2026/12/14/llama-cpp-vs-ollama-vs-vllm/</link>
+        <guid isPermaLink="true">/ai/2026/12/14/llama-cpp-vs-ollama-vs-vllm/</guid>
+        
+        <category>llama.cpp</category>
+        
+        <category>ollama</category>
+        
+        <category>vllm</category>
+        
+        <category>local-llm</category>
+        
+        
+        <category>ai</category>
+        
+      </item>
+    
+      <item>
+        <title>Looped MoE and text diffusion: what&apos;s next for local models</title>
+        <description>&lt;h2 id=&quot;tldr&quot;&gt;TL;DR&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;strong&gt;Looped MoE&lt;/strong&gt; reuses the same experts across passes: big total size, small active cost per pass (Inkling 2 Mini, Nov 2026).&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Text diffusion&lt;/strong&gt; generates non-autoregressively: latency and parallelism change if quality holds (ZAYA1.5, Dec 2026).&lt;/li&gt;
+  &lt;li&gt;Both are open and runnable today, but &lt;strong&gt;research-grade&lt;/strong&gt;: test before trusting, and keep a curated MoE + offload as the daily driver.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;&lt;img src=&quot;/images/looped-diffusion.svg&quot; alt=&quot;Two experimental directions&quot; /&gt;&lt;/p&gt;
+
+&lt;h2 id=&quot;the-three-releases-at-a-glance&quot;&gt;The three releases at a glance&lt;/h2&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;Model&lt;/th&gt;
+      &lt;th&gt;Released&lt;/th&gt;
+      &lt;th&gt;Size&lt;/th&gt;
+      &lt;th&gt;Active&lt;/th&gt;
+      &lt;th&gt;License&lt;/th&gt;
+      &lt;th&gt;Status for me&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;&lt;a href=&quot;https://huggingface.co/thinkingmachines/Inkling-2-Mini&quot;&gt;Inkling-2-Mini&lt;/a&gt;&lt;/td&gt;
+      &lt;td&gt;Nov 20 2026&lt;/td&gt;
+      &lt;td&gt;~26B&lt;/td&gt;
+      &lt;td&gt;~5.4B / pass&lt;/td&gt;
+      &lt;td&gt;Apache 2.0&lt;/td&gt;
+      &lt;td&gt;Try in offload setup; base checkpoint, no agentic benchmarks yet&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;&lt;a href=&quot;https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion&quot;&gt;ZAYA1.5-8B-Diffusion&lt;/a&gt;&lt;/td&gt;
+      &lt;td&gt;Dec 10 2026&lt;/td&gt;
+      &lt;td&gt;8.8B&lt;/td&gt;
+      &lt;td&gt;1.3B&lt;/td&gt;
+      &lt;td&gt;Open weights&lt;/td&gt;
+      &lt;td&gt;Experiment only; vendor-reported numbers&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;&lt;a href=&quot;https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2&quot;&gt;Qwen4-35B-A3B-Dflash2&lt;/a&gt;&lt;/td&gt;
+      &lt;td&gt;Dec 3 2026&lt;/td&gt;
+      &lt;td&gt;0.4B draft&lt;/td&gt;
+      &lt;td&gt;—&lt;/td&gt;
+      &lt;td&gt;Apache 2.0&lt;/td&gt;
+      &lt;td&gt;Drafter, not a standalone model&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;h2 id=&quot;looped-moe-big-model-small-active-cost&quot;&gt;Looped MoE: big model, small active cost&lt;/h2&gt;
+
+&lt;p&gt;Inkling 2 Mini is a ~26B MoE where experts are &lt;strong&gt;reused across 3 passes&lt;/strong&gt;, with only ~5.4B active parameters per pass and a 512K context window. llama.cpp already carries support for this architecture; check the release notes for the build that added it before expecting it to load.&lt;/p&gt;
+
+&lt;p&gt;What it means for you: a 26B-class model with a small active budget is a real candidate for the 8GB VRAM + 32GB RAM offload setup. Two caveats: this checkpoint is the &lt;strong&gt;base&lt;/strong&gt; model (not chat-tuned), and no agentic benchmarks are published yet — test before trusting.&lt;/p&gt;
+
+&lt;h2 id=&quot;text-diffusion-generation-without-autoregression&quot;&gt;Text diffusion: generation without autoregression&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;strong&gt;ZAYA1.5-8B-Diffusion&lt;/strong&gt; is a self-speculative diffusion model: one set of weights drafts a block with masked diffusion and verifies it autoregressively in the same forward pass. &lt;strong&gt;External numbers (vendor-reported, not measured by me):&lt;/strong&gt; ~2.1× faster decode than autoregressive, 61.1% SWE-bench Verified, ~49.5% average over 16 agentic/coding evals.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Qwen4-35B-A3B-Dflash2&lt;/strong&gt; is a diffusion-head &lt;strong&gt;draft&lt;/strong&gt; for the Qwen4 MoE family — speculative decoding, not a standalone model.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;Diffusion generation is not token-by-token; it iterates. If the quality holds, latency and parallelism change — but today it is research-grade, not production-grade.&lt;/p&gt;
+
+&lt;h2 id=&quot;how-i-treat-these&quot;&gt;How I treat these&lt;/h2&gt;
+
+&lt;ol&gt;
+  &lt;li&gt;&lt;strong&gt;Looped MoE&lt;/strong&gt; → try it in the offload setup (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ncmoe&lt;/code&gt;), measure tok/s and tool-calling quality before adopting.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Diffusion&lt;/strong&gt; → experiment only; do not put it in an agentic pipeline yet.&lt;/li&gt;
+  &lt;li&gt;Keep the curated reference (Qwen4-35B-A3B Q4 + offload) as the daily driver until a challenger shows real benchmark numbers.&lt;/li&gt;
+&lt;/ol&gt;
+
+&lt;p&gt;These are the kind of releases worth tracking: new quants, runtime support and benchmarks, all from open-source sources. My configs and notes are on &lt;a href=&quot;https://github.com/franitel&quot;&gt;GitHub&lt;/a&gt;. Related: &lt;a href=&quot;/ai/2026/12/05/running-a-35b-moe-locally/&quot;&gt;Running a 35B MoE locally&lt;/a&gt;.&lt;/p&gt;
+</description>
+        <pubDate>Thu, 10 Dec 2026 00:00:00 +0100</pubDate>
+        <link>/ai/2026/12/10/looped-moe-and-diffusion/</link>
+        <guid isPermaLink="true">/ai/2026/12/10/looped-moe-and-diffusion/</guid>
+        
+        <category>moe</category>
+        
+        <category>diffusion</category>
+        
+        <category>local-llm</category>
+        
+        <category>research</category>
+        
+        
+        <category>ai</category>
+        
+      </item>
+    
+      <item>
+        <title>Running a 35B MoE locally on 8GB VRAM and 32GB RAM</title>
+        <description>&lt;h2 id=&quot;tldr&quot;&gt;TL;DR&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;A 35B MoE with ~3B active per token fits 8 GiB VRAM + 32 GB RAM: dense layers on GPU, experts in RAM (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ncmoe&lt;/code&gt;).&lt;/li&gt;
+  &lt;li&gt;Measured on my rig: &lt;strong&gt;~62 tok/s&lt;/strong&gt; baseline, &lt;strong&gt;~104–110&lt;/strong&gt; with MTP, &lt;strong&gt;~1000–1400&lt;/strong&gt; prefill at 128k.&lt;/li&gt;
+  &lt;li&gt;The bottleneck is RAM bandwidth — fine for chat and agentic work, not for batch throughput.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;h2 id=&quot;the-constraint&quot;&gt;The constraint&lt;/h2&gt;
+
+&lt;p&gt;Most “run a big model locally” guides assume you have a 24GB+ GPU. That is not most people’s reality: 8GB of VRAM and 32GB of system RAM is a very common combo (laptops, older desktops). The good news: &lt;strong&gt;Mixture-of-Experts (MoE) models make that combo viable&lt;/strong&gt;, because only a fraction of the weights are active per token.&lt;/p&gt;
+
+&lt;h2 id=&quot;the-model-i-use&quot;&gt;The model I use&lt;/h2&gt;
+
+&lt;p&gt;&lt;a href=&quot;https://huggingface.co/Qwen/Qwen4-35B-A3B&quot;&gt;Qwen4-35B-A3B&lt;/a&gt; — 35B total parameters, only &lt;strong&gt;~3B active per token&lt;/strong&gt;. My own quant of record is &lt;a href=&quot;https://huggingface.co/ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF&quot;&gt;ukisai/Swift-Qwen4-35B-A3B-GSQ-RCO-GGUF&lt;/a&gt; (Swift fine-tune, GSQ-RCO IQ2_S). Tool-calling works well enough for agentic use; my curated benchmark reference puts it around &lt;strong&gt;62.8 on BFCL v3 / MCP Atlas&lt;/strong&gt; (that figure is from a curated reference, not a run I performed).&lt;/p&gt;
+
+&lt;h2 id=&quot;what-is-actually-on-my-disk&quot;&gt;What is actually on my disk&lt;/h2&gt;
+
+&lt;p&gt;Quantization decides the footprint. These are the real file sizes of the setup I run (measured, not estimated):&lt;/p&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;File&lt;/th&gt;
+      &lt;th&gt;On disk&lt;/th&gt;
+      &lt;th&gt;Role&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Swift-Qwen4-35B-A3B IQ2_S (GSQ-RCO)&lt;/td&gt;
+      &lt;td&gt;12.8 GB&lt;/td&gt;
+      &lt;td&gt;main quant&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Swift-trunk40.gguf&lt;/td&gt;
+      &lt;td&gt;12.3 GB&lt;/td&gt;
+      &lt;td&gt;40-layer trunk view (no MTP, no PLE)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;PLE / engram IQ4_NL&lt;/td&gt;
+      &lt;td&gt;11.0 GB&lt;/td&gt;
+      &lt;td&gt;persistent-Lookup table&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Expert pack (native IQ)&lt;/td&gt;
+      &lt;td&gt;1.8 GB&lt;/td&gt;
+      &lt;td&gt;expert pool for CPU without AVX-512&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;MTP drafter dir&lt;/td&gt;
+      &lt;td&gt;497 MB&lt;/td&gt;
+      &lt;td&gt;MTP heads&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;DFlash2 draft pack (selq4)&lt;/td&gt;
+      &lt;td&gt;213 MB&lt;/td&gt;
+      &lt;td&gt;DFlash2 drafter&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;mmproj BF16&lt;/td&gt;
+      &lt;td&gt;861 MB&lt;/td&gt;
+      &lt;td&gt;vision encoder&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;p&gt;Smaller quants trade quality for footprint; the IQ2_S + PLE combination is the speed-first choice I actually run.&lt;/p&gt;
+
+&lt;h2 id=&quot;the-offload-trick&quot;&gt;The offload trick&lt;/h2&gt;
+
+&lt;p&gt;&lt;img src=&quot;/images/moe-offload.svg&quot; alt=&quot;MoE offload: GPU holds dense layers, RAM holds experts&quot; /&gt;&lt;/p&gt;
+
+&lt;p&gt;Keep the dense/shared parts on the GPU, push the MoE experts to system RAM, and let llama.cpp route each token’s experts on demand. The model “fits” in 8GB VRAM + 32GB RAM because RAM acts as the expert cache.&lt;/p&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-server &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; qwen4-35b-a3b-iq2_s.gguf &lt;span class=&quot;se&quot;&gt;\&lt;/span&gt;
+  &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-c&lt;/span&gt; 131072 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;-ctk&lt;/span&gt; q8_0 &lt;span class=&quot;nt&quot;&gt;--port&lt;/span&gt; 8080
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ncmoe N&lt;/code&gt; keeps the MoE experts of the first N layers in RAM; &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-cmoe&lt;/code&gt; moves &lt;strong&gt;all&lt;/strong&gt; MoE weights to CPU.&lt;/li&gt;
+  &lt;li&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ngl 99&lt;/code&gt; puts everything else on GPU; tune down if you OOM.&lt;/li&gt;
+  &lt;li&gt;&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ctk q8_0 -ctv q8_0&lt;/code&gt; shrinks the KV cache so long contexts fit.&lt;/li&gt;
+  &lt;li&gt;llama.cpp exposes an OpenAI-compatible API on &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;:8080/v1&lt;/code&gt;, so any OpenAI-shaped client works: opencode, your own scripts, IDE plugins.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;h2 id=&quot;what-you-actually-get-measured-by-me&quot;&gt;What you actually get (measured by me)&lt;/h2&gt;
+
+&lt;p&gt;My machine: RTX 4060 Laptop 8 GiB + Ryzen 7 7435HS + 32 GB RAM, IQ2_S quant, 128k context, KV int8, expert cache on.&lt;/p&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;Measurement&lt;/th&gt;
+      &lt;th&gt;Value (mine)&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Decode, baseline (no drafter)&lt;/td&gt;
+      &lt;td&gt;~62 tok/s&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Decode, MTP speculative decoding&lt;/td&gt;
+      &lt;td&gt;~104–110 tok/s&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Prefill at 128k&lt;/td&gt;
+      &lt;td&gt;~1000–1400 tok/s&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;VRAM used&lt;/td&gt;
+      &lt;td&gt;~7.3 GiB&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;RAM used (weights + PLE)&lt;/td&gt;
+      &lt;td&gt;~20 GiB + 11.5 GB PLE table&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Pinned KV at 256k&lt;/td&gt;
+      &lt;td&gt;~2.6 GiB&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;p&gt;Speed is bounded by RAM bandwidth for the expert pool, not by the GPU — that is the honest trade-off. (A Q4 offload of the same model would be slower per token but higher quality; IQ2_S is the speed-first choice I actually run.)&lt;/p&gt;
+
+&lt;h2 id=&quot;measure-it-yourself&quot;&gt;Measure it yourself&lt;/h2&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-bench &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;-p&lt;/span&gt; 512 &lt;span class=&quot;nt&quot;&gt;-n&lt;/span&gt; 128
+llama-bench &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; model.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-ncmoe&lt;/span&gt; 40 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;--spec-type&lt;/span&gt; draft-mtp &lt;span class=&quot;nt&quot;&gt;-p&lt;/span&gt; 512 &lt;span class=&quot;nt&quot;&gt;-n&lt;/span&gt; 128
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;Numbers above are machine-specific (RAM speed matters a lot). Very small quants (&amp;lt;Q3) degrade tool-calling noticeably; Q4 is the sweet spot for agentic use. MoE is not “free quality”: the active-parameter budget still caps reasoning depth versus a dense model of the same VRAM footprint.&lt;/p&gt;
+
+&lt;p&gt;The next question after offloading is which drafter to add on top of it; I write those runs up on this blog, and my server configs are on &lt;a href=&quot;https://github.com/franitel&quot;&gt;GitHub&lt;/a&gt;.&lt;/p&gt;
+</description>
+        <pubDate>Sat, 05 Dec 2026 00:00:00 +0100</pubDate>
+        <link>/ai/2026/12/05/running-a-35b-moe-locally/</link>
+        <guid isPermaLink="true">/ai/2026/12/05/running-a-35b-moe-locally/</guid>
+        
+        <category>llama.cpp</category>
+        
+        <category>local-llm</category>
+        
+        <category>moe</category>
+        
+        <category>quantization</category>
+        
+        
+        <category>ai</category>
+        
+      </item>
+    
+      <item>
+        <title>Ternary models: a 27B that fits entirely in your GPU</title>
+        <description>&lt;h2 id=&quot;tldr&quot;&gt;TL;DR&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;Ternary weights (~1.6 bits per weight) shrink a 27B model to roughly &lt;strong&gt;6 GB&lt;/strong&gt;, so it fits &lt;strong&gt;whole&lt;/strong&gt; in an 8 GiB card — no offload, no RAM cache, no PCIe bottleneck.&lt;/li&gt;
+  &lt;li&gt;Tool-calling survives quantization better than people expect at ~1.6 bpw.&lt;/li&gt;
+  &lt;li&gt;Trade-off: &lt;strong&gt;speed and footprint win&lt;/strong&gt;; the reasoning ceiling stays below a well-quantized larger MoE.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;&lt;img src=&quot;/images/ternary-fit.svg&quot; alt=&quot;Two ways to fit a big model in 8 GiB&quot; /&gt;&lt;/p&gt;
+
+&lt;h2 id=&quot;the-idea&quot;&gt;The idea&lt;/h2&gt;
+
+&lt;p&gt;Ternary quantization restricts weights to three values (roughly −1, 0, +1), which costs about &lt;strong&gt;1.6 bits per weight&lt;/strong&gt; instead of 16. A 27B model drops to roughly &lt;strong&gt;6GB&lt;/strong&gt; — small enough to sit &lt;strong&gt;entirely in an 8GB VRAM card&lt;/strong&gt;.&lt;/p&gt;
+
+&lt;h2 id=&quot;the-model-that-proves-it&quot;&gt;The model that proves it&lt;/h2&gt;
+
+&lt;p&gt;&lt;a href=&quot;https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF&quot;&gt;prism-ml/Ternary-Bonsai-2.5-27B-GGUF&lt;/a&gt; (released Nov 24 2026) is the standout example: ~1.33k likes and ~1.5M downloads on Hugging Face (HF counts are ~30-day aggregates, not weekly). The series reports &lt;strong&gt;~76.7 on BFCL v3&lt;/strong&gt; — strong agentic/tool-calling quality for a model this size. &lt;strong&gt;Both figures come from the model card / series reports, not from a run I performed.&lt;/strong&gt;&lt;/p&gt;
+
+&lt;h2 id=&quot;ternary-vs-moe-offload-which-to-pick&quot;&gt;Ternary vs MoE offload: which to pick&lt;/h2&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt; &lt;/th&gt;
+      &lt;th&gt;Ternary 27B&lt;/th&gt;
+      &lt;th&gt;Q4 35B MoE + offload&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Footprint&lt;/td&gt;
+      &lt;td&gt;~6 GB&lt;/td&gt;
+      &lt;td&gt;~14.7 GB (Q4) split VRAM/RAM&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Fits where&lt;/td&gt;
+      &lt;td&gt;Whole in 8 GiB VRAM&lt;/td&gt;
+      &lt;td&gt;Dense on GPU, experts in RAM&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Bottleneck&lt;/td&gt;
+      &lt;td&gt;GPU-bound&lt;/td&gt;
+      &lt;td&gt;RAM-bandwidth-bound&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Agentic quality&lt;/td&gt;
+      &lt;td&gt;~76.7 BFCL v3 (external)&lt;/td&gt;
+      &lt;td&gt;~62.8 BFCL v3 / MCP Atlas (my curated reference)&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Reasoning ceiling&lt;/td&gt;
+      &lt;td&gt;Lower&lt;/td&gt;
+      &lt;td&gt;Higher&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Extra VRAM needed&lt;/td&gt;
+      &lt;td&gt;None&lt;/td&gt;
+      &lt;td&gt;Drafter optional (+0.6 GiB MTP)&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;h2 id=&quot;run-it&quot;&gt;Run it&lt;/h2&gt;
+
+&lt;div class=&quot;language-bash highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;llama-server &lt;span class=&quot;nt&quot;&gt;-m&lt;/span&gt; Ternary-Bonsai-2.5-27B.gguf &lt;span class=&quot;nt&quot;&gt;-ngl&lt;/span&gt; 99 &lt;span class=&quot;nt&quot;&gt;-c&lt;/span&gt; 131072 &lt;span class=&quot;nt&quot;&gt;-fa&lt;/span&gt; on &lt;span class=&quot;nt&quot;&gt;--port&lt;/span&gt; 8080
+&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;No &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;-ncmoe&lt;/code&gt;, no RAM cache: the whole model lives in VRAM, so latency is GPU-bound, not RAM-bound. GGUF means llama.cpp serves it directly, OpenAI-compatible endpoint included.&lt;/p&gt;
+
+&lt;h2 id=&quot;why-ternary-works-here&quot;&gt;Why ternary works here&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;Tool-calling survives quantization better than people expect — structured-output behavior stays usable at ~1.6 bpw.&lt;/li&gt;
+  &lt;li&gt;Whole-in-VRAM means the fastest local inference you can get on a consumer card.&lt;/li&gt;
+  &lt;li&gt;GGUF distribution means one server line, one endpoint, no vendor lock-in.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;h2 id=&quot;caveats&quot;&gt;Caveats&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;Ternary is a family, not one model: check whether the checkpoint you grabbed is base or post-trained (chat) before benchmarking.&lt;/li&gt;
+  &lt;li&gt;Quality per token is below a well-quantized larger MoE for deep reasoning — ternary wins on speed and footprint, not on ceiling.&lt;/li&gt;
+  &lt;li&gt;Verify the model card and the benchmark source before trusting any number; my references are curated snapshots and drift.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;Measure it yourself: &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;llama-bench -m model.gguf -ngl 99 -fa on -p 512 -n 128&lt;/code&gt;. A model that fits whole in VRAM should decode well above anything you have to pull from RAM, so the number you get tells you whether the quantization held up. My model picks and configs are on &lt;a href=&quot;https://github.com/franitel&quot;&gt;GitHub&lt;/a&gt;.&lt;/p&gt;
+</description>
+        <pubDate>Tue, 24 Nov 2026 00:00:00 +0100</pubDate>
+        <link>/ai/2026/11/24/ternary-27b-fits-in-gpu/</link>
+        <guid isPermaLink="true">/ai/2026/11/24/ternary-27b-fits-in-gpu/</guid>
+        
+        <category>quantization</category>
+        
+        <category>ternary</category>
+        
+        <category>local-llm</category>
+        
+        <category>huggingface</category>
+        
+        
+        <category>ai</category>
+        
+      </item>
+    
+      <item>
+        <title>MCP and agent skills: the two halves of an agent&apos;s toolbox</title>
+        <description>&lt;h2 id=&quot;tldr&quot;&gt;TL;DR&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;strong&gt;MCP&lt;/strong&gt; = what the agent can &lt;em&gt;reach&lt;/em&gt; (live capabilities). &lt;strong&gt;Skills&lt;/strong&gt; = how the agent should &lt;em&gt;do&lt;/em&gt; a job (reusable procedure).&lt;/li&gt;
+  &lt;li&gt;They compose: a skill calls MCP tools, and permissions must agree across both halves.&lt;/li&gt;
+  &lt;li&gt;The lesson that bites everyone: &lt;strong&gt;lazy-load MCP servers&lt;/strong&gt; — never block the handshake.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;h2 id=&quot;the-problem&quot;&gt;The problem&lt;/h2&gt;
+
+&lt;p&gt;An agent with only a chat loop can talk but can’t &lt;em&gt;do&lt;/em&gt;. Real work needs capabilities (a database, an API, a memory store) and procedures (how to review a PR, how to ship a release). There are two standard ways to add them, and they solve different halves:&lt;/p&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;strong&gt;MCP&lt;/strong&gt; = what the agent can &lt;strong&gt;reach&lt;/strong&gt; (live capabilities).&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Skills&lt;/strong&gt; = how the agent should &lt;strong&gt;do&lt;/strong&gt; a job (reusable procedure).&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;&lt;img src=&quot;/images/mcp-skills.svg&quot; alt=&quot;MCP + skills architecture&quot; /&gt;&lt;/p&gt;
+
+&lt;h2 id=&quot;mcp-vs-skills-which-half-you-are-missing&quot;&gt;MCP vs skills: which half you are missing&lt;/h2&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt; &lt;/th&gt;
+      &lt;th&gt;MCP&lt;/th&gt;
+      &lt;th&gt;Skills&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Gives you&lt;/td&gt;
+      &lt;td&gt;Live capabilities (tools, resources)&lt;/td&gt;
+      &lt;td&gt;Reusable procedures&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Format&lt;/td&gt;
+      &lt;td&gt;JSON-RPC server, stdio/HTTP&lt;/td&gt;
+      &lt;td&gt;Folder + &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;SKILL.md&lt;/code&gt;&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Loaded when&lt;/td&gt;
+      &lt;td&gt;At handshake (or lazily)&lt;/td&gt;
+      &lt;td&gt;On task match&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Versioned in git&lt;/td&gt;
+      &lt;td&gt;Config file&lt;/td&gt;
+      &lt;td&gt;Yes, canonical folder&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Fails when&lt;/td&gt;
+      &lt;td&gt;Handshake blocks / permissions disagree&lt;/td&gt;
+      &lt;td&gt;Description too long to match&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;h2 id=&quot;mcp-standardized-capabilities&quot;&gt;MCP: standardized capabilities&lt;/h2&gt;
+
+&lt;p&gt;The Model Context Protocol is a JSON-RPC 2.0 contract between an agent &lt;strong&gt;host&lt;/strong&gt; and &lt;strong&gt;servers&lt;/strong&gt;. A server exposes three primitives:&lt;/p&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;&lt;strong&gt;Tools&lt;/strong&gt; — actions the agent can call (query a DB, run a search, write a file).&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Resources&lt;/strong&gt; — data the agent can read (documents, schemas, snapshots).&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Prompts&lt;/strong&gt; — reusable templates the host can offer.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;p&gt;Transports are stdio or HTTP/SSE. Minimal config shape:&lt;/p&gt;
+
+&lt;div class=&quot;language-json highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;&lt;span class=&quot;p&quot;&gt;{&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+  &lt;/span&gt;&lt;span class=&quot;nl&quot;&gt;&quot;mcp&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;:&lt;/span&gt;&lt;span class=&quot;w&quot;&gt; &lt;/span&gt;&lt;span class=&quot;p&quot;&gt;{&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+    &lt;/span&gt;&lt;span class=&quot;nl&quot;&gt;&quot;memory&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;:&lt;/span&gt;&lt;span class=&quot;w&quot;&gt; &lt;/span&gt;&lt;span class=&quot;p&quot;&gt;{&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+      &lt;/span&gt;&lt;span class=&quot;nl&quot;&gt;&quot;type&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;:&lt;/span&gt;&lt;span class=&quot;w&quot;&gt; &lt;/span&gt;&lt;span class=&quot;s2&quot;&gt;&quot;local&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;,&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+      &lt;/span&gt;&lt;span class=&quot;nl&quot;&gt;&quot;command&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;:&lt;/span&gt;&lt;span class=&quot;w&quot;&gt; &lt;/span&gt;&lt;span class=&quot;p&quot;&gt;[&lt;/span&gt;&lt;span class=&quot;s2&quot;&gt;&quot;python3&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;,&lt;/span&gt;&lt;span class=&quot;w&quot;&gt; &lt;/span&gt;&lt;span class=&quot;s2&quot;&gt;&quot;memory_server.py&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;],&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+      &lt;/span&gt;&lt;span class=&quot;nl&quot;&gt;&quot;enabled&quot;&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;:&lt;/span&gt;&lt;span class=&quot;w&quot;&gt; &lt;/span&gt;&lt;span class=&quot;kc&quot;&gt;true&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+    &lt;/span&gt;&lt;span class=&quot;p&quot;&gt;}&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+  &lt;/span&gt;&lt;span class=&quot;p&quot;&gt;}&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+&lt;/span&gt;&lt;span class=&quot;p&quot;&gt;}&lt;/span&gt;&lt;span class=&quot;w&quot;&gt;
+&lt;/span&gt;&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
+
+&lt;p&gt;The key operational lesson (learned the hard way): &lt;strong&gt;lazy-load servers&lt;/strong&gt;. Auto-starting everything at launch is a trap — in my stack, ChromaDB + torch take ~40s to load, and if they run before the MCP handshake the client cuts off. Lazy-init on first call fixes it.&lt;/p&gt;
+
+&lt;p&gt;What I actually run:&lt;/p&gt;
+
+&lt;table&gt;
+  &lt;thead&gt;
+    &lt;tr&gt;
+      &lt;th&gt;MCP server&lt;/th&gt;
+      &lt;th&gt;Gives the agent&lt;/th&gt;
+    &lt;/tr&gt;
+  &lt;/thead&gt;
+  &lt;tbody&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Memory (ChromaDB + sentence-transformers)&lt;/td&gt;
+      &lt;td&gt;Long-term RAG across sessions&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Healthcare (PubMed, OpenFDA, ClinicalTrials, ICD-10)&lt;/td&gt;
+      &lt;td&gt;Medical research tools&lt;/td&gt;
+    &lt;/tr&gt;
+    &lt;tr&gt;
+      &lt;td&gt;Agent-factory bridge&lt;/td&gt;
+      &lt;td&gt;Read-only access to saved subagents&lt;/td&gt;
+    &lt;/tr&gt;
+  &lt;/tbody&gt;
+&lt;/table&gt;
+
+&lt;p&gt;Each agent gets &lt;strong&gt;different permissions&lt;/strong&gt; — a researcher can webfetch but not bash; a coder can edit. Governance is per-agent, not global.&lt;/p&gt;
+
+&lt;h2 id=&quot;skills-procedures-you-version&quot;&gt;Skills: procedures you version&lt;/h2&gt;
+
+&lt;p&gt;Anthropic launched Agent Skills on &lt;strong&gt;16 October 2025&lt;/strong&gt;: folders of instructions, scripts and resources that a model loads only when relevant. A skill is a folder with a &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;SKILL.md&lt;/code&gt;: frontmatter (name, description, permissions) plus the procedure. The important design is &lt;strong&gt;progressive disclosure&lt;/strong&gt;:&lt;/p&gt;
+
+&lt;ol&gt;
+  &lt;li&gt;&lt;strong&gt;Metadata&lt;/strong&gt; (name + one-line description) is always loaded — cheap, so the agent can decide whether a skill matches.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Body&lt;/strong&gt; (the full instructions) loads only when a task matches.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;References / scripts&lt;/strong&gt; load on demand — the heavy parts stay out of context until needed.&lt;/li&gt;
+&lt;/ol&gt;
+
+&lt;p&gt;Why this beats pasted prompts: a skill is &lt;strong&gt;versioned in git&lt;/strong&gt;, testable, and shareable. A prompt pasted into a config file is none of those. My skills live in one canonical folder (&lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;agents/skills/&amp;lt;name&amp;gt;/SKILL.md&lt;/code&gt;) tracked by a lock file, with a symlink the runtime loads from.&lt;/p&gt;
+
+&lt;p&gt;Examples I use: &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;f-newsai&lt;/code&gt; (weekly local-model digest), &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;pr-reviewer&lt;/code&gt; (GitHub PR review via &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;gh&lt;/code&gt;), &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;docker-expert&lt;/code&gt;, &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;skill-creator&lt;/code&gt; (meta: builds and evaluates skills).&lt;/p&gt;
+
+&lt;h2 id=&quot;how-they-compose&quot;&gt;How they compose&lt;/h2&gt;
+
+&lt;ul&gt;
+  &lt;li&gt;A &lt;strong&gt;skill&lt;/strong&gt; is a procedure that can &lt;strong&gt;call MCP tools&lt;/strong&gt;. &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;pr-reviewer&lt;/code&gt; uses the &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;gh&lt;/code&gt; CLI; &lt;code class=&quot;language-plaintext highlighter-rouge&quot;&gt;f-newsai&lt;/code&gt; uses web search and the Hugging Face API.&lt;/li&gt;
+  &lt;li&gt;&lt;strong&gt;Memory MCP stores&lt;/strong&gt; knowledge; a &lt;strong&gt;skill retrieves and applies&lt;/strong&gt; it. The memory layer decides routing (high-risk keywords → planner agent), the skill executes the job.&lt;/li&gt;
+  &lt;li&gt;Permissions bind both: an agent’s MCP allow-list and its skill permissions must agree, or the procedure fails mid-way.&lt;/li&gt;
+&lt;/ul&gt;
+
+&lt;h2 id=&quot;practical-checklist&quot;&gt;Practical checklist&lt;/h2&gt;
+
+&lt;ol&gt;
+  &lt;li&gt;Lazy-load MCP servers; never block the handshake.&lt;/li&gt;
+  &lt;li&gt;One skill per job; keep descriptions short so matching is cheap.&lt;/li&gt;
+  &lt;li&gt;Permissions per agent, and make skill + MCP permissions consistent.&lt;/li&gt;
+  &lt;li&gt;Version everything in git — skills and config, not ad-hoc prompts.&lt;/li&gt;
+  &lt;li&gt;Verify with a deterministic check (test/lint) before calling a skill’s job “done”.&lt;/li&gt;
+&lt;/ol&gt;
+
+&lt;p&gt;If you build agent systems, the MCP-vs-skill split is the cleanest way I’ve found to keep capabilities and procedures from tangling. My server configs and skills are public on &lt;a href=&quot;https://github.com/franitel&quot;&gt;GitHub&lt;/a&gt;.&lt;/p&gt;
+</description>
+        <pubDate>Sat, 18 Oct 2025 00:00:00 +0200</pubDate>
+        <link>/ai/2025/10/18/mcp-and-agent-skills/</link>
+        <guid isPermaLink="true">/ai/2025/10/18/mcp-and-agent-skills/</guid>
+        
+        <category>mcp</category>
+        
+        <category>skills</category>
+        
+        <category>agents</category>
+        
+        <category>opencode</category>
+        
+        
+        <category>ai</category>
+        
+      </item>
     
       <item>
         <title>Openshift: Create project, Deploy and Expose an APP.</title>
@@ -18,24 +948,24 @@
 
 &lt;p&gt;1) Create project (fran-project)&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc new-project fran-project
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc new-project fran-project
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;2) select the project&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc project fran-project
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc project fran-project
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;3) Deploy an app in fran-project&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc new-app kubernetes/guestbook --name=guestbook
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc new-app kubernetes/guestbook --name=guestbook
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;4) Create route to expose our app&lt;/p&gt;
 
 &lt;p&gt;vim route-guestbook.yaml&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: route.openshift.io/v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: route.openshift.io/v1
 kind: Route
 metadata:
   labels:
@@ -55,7 +985,7 @@ spec:
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;p&gt;Create the route:&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc create -f route-guestbook.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;oc create -f route-guestbook.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;5) Go to &lt;a href=&quot;http://guestbook-fran-project.127.0.0.1.nip.io&quot;&gt;http://guestbook-fran-project.127.0.0.1.nip.io&lt;/a&gt;&lt;/p&gt;
@@ -83,7 +1013,7 @@ spec:
 
 &lt;p&gt;&lt;em&gt;Steps:&lt;/em&gt;&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;1) Create a Secret base64.
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;1) Create a Secret base64.
 2) Pod with access to the secret through a Volume.
 3) Pod with access to the secret trhough environment variables.
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
@@ -95,7 +1025,7 @@ spec:
 &lt;p&gt;The reason to create the secret on base64 is a way of representing binary data using only printable (text) characters.&lt;/p&gt;
 
 &lt;h4 id=&quot;create-the-secret&quot;&gt;Create the secret&lt;/h4&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;echo -n user | base64
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;echo -n user | base64
 dXNlcg==
 echo -n password | base64
 cGFzc3dvcmQ=
@@ -104,7 +1034,7 @@ cGFzc3dvcmQ=
 &lt;p&gt;Now we have the user and password in base64 format, in the next step we are going to create this secret in k8s (kubernetes).&lt;/p&gt;
 
 &lt;p&gt;vim secret.yaml&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
 kind: Secret
 metadata:
   name: test-secret
@@ -113,13 +1043,13 @@ data:
   password: cGFzc3dvcmQ=
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f secret.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f secret.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;hr /&gt;
 &lt;p&gt;&lt;strong&gt;2) Pod with access to the secret through a Volume.&lt;/strong&gt;&lt;/p&gt;
 
 &lt;p&gt;vim pod-secret-volume.yaml&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
 kind: Pod
 metadata:
   name: nginx-secret-pod
@@ -139,23 +1069,23 @@ spec:
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;now create the pod:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f pod-secret-volume.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f pod-secret-volume.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;CHECK THE SECRETS INSIDE POD&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl exec -it nginx-secret-pod -- /bin/bash
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl exec -it nginx-secret-pod -- /bin/bash
 root@nginx-secret-pod:/# cd /etc/secret-volume
 root@nginx-secret-:/etc/secret-volume# cat username; echo; cat password; echo
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;p&gt;The output is your username and your password:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;user
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;user
 password
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;hr /&gt;
 &lt;p&gt;&lt;strong&gt;3) Pod with access to the secret trhough environment variables.&lt;/strong&gt;
 vim pod-secret-envars.yaml&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
 kind: Pod
 metadata:
   name: secret-envars-pod
@@ -178,18 +1108,18 @@ spec:
 
 &lt;p&gt;Now create the pod:&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f pod-secret-envars.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f pod-secret-envars.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;CHECK THE SECRETS INSIDE POD&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl exec -it secret-envars-pod -- /bin/bash
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl exec -it secret-envars-pod -- /bin/bash
 root@secret-envars-pod:/# printenv
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;The output is your username and your password:&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;...
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;...
 SECRET_USERNAME=user
 ...
 SECRET_PASSWORD=password
@@ -214,7 +1144,7 @@ SECRET_PASSWORD=password
 
 &lt;h3 id=&quot;definitions&quot;&gt;Definitions:&lt;/h3&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;1) NAMESPACES: 
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;1) NAMESPACES: 
    Kubernetes supports multiple virtual clusters backed by the same physical cluster. These virtual clusters are called namespaces. Namespaces are intended for use in environments with many users spread across multiple teams, or projects.
 
 2) MEMORY: &quot;256Mi&quot;: 
@@ -236,7 +1166,7 @@ SECRET_PASSWORD=password
 
 &lt;h2 id=&quot;create-a-namespace-&quot;&gt;Create a namespace ()&lt;/h2&gt;
 &lt;p&gt;vim namespace-demo.yaml&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
 kind: Namespace
 metadata:
   name: namespace-demo
@@ -245,13 +1175,13 @@ metadata:
   annotations:
     type: demo
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f namespace-demo.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f namespace-demo.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;h2 id=&quot;assign-resource-quota-to-namespace&quot;&gt;Assign Resource Quota To Namespace&lt;/h2&gt;
 
 &lt;p&gt;vim quota-namespace-demo.yaml&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
 kind: ResourceQuota
 metadata:
   name: cpu-mem-quota
@@ -263,13 +1193,13 @@ spec:
     limits.cpu: &quot;8&quot;
     limits.memory: 16Gi
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f quota-namespace-demo.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f quota-namespace-demo.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;h2 id=&quot;create-a-deployment-in-namespace-demo&quot;&gt;Create A Deployment in namespace-demo&lt;/h2&gt;
 &lt;p&gt;vim deployment.yaml&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: apps/v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: nginx
@@ -301,17 +1231,17 @@ spec:
             memory: &quot;1Gi&quot;
             cpu: &quot;500m&quot;
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f deployment.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f deployment.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;p&gt;Check the deployment&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl get deployments -n namespace-demo
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl get deployments -n namespace-demo
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;h2 id=&quot;create-a-service-and-expose-the-deployment&quot;&gt;Create A Service And Expose The Deployment&lt;/h2&gt;
 
 &lt;p&gt;vim service-demo.yaml&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apiVersion: v1
 kind: Service
 metadata:
   labels:
@@ -328,11 +1258,11 @@ spec:
     app: nginx
   type: NodePort
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f service-demo.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl create -f service-demo.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;p&gt;Now you can see the service created running the following command:&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl get services  -n namespace-demo
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl get services  -n namespace-demo
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;h2 id=&quot;connect-to-the-nginx-service&quot;&gt;Connect to the nginx service&lt;/h2&gt;
@@ -340,7 +1270,7 @@ spec:
 http://[kubernete-server-ip]:31111&lt;/p&gt;
 
 &lt;p&gt;##&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 </description>
@@ -363,16 +1293,16 @@ http://[kubernete-server-ip]:31111&lt;/p&gt;
         <title>Kubernetes Dashboard.</title>
         <description>&lt;h3 id=&quot;install-kubernetes-dashboard&quot;&gt;Install &lt;strong&gt;kubernetes-dashboard&lt;/strong&gt;.&lt;/h3&gt;
 &lt;p&gt;To install the kubernetes dashboard run the following command on the kubernetes master:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl apply -f https://raw.githubusercontent.com/kubernetes/dashboard/v1.10.1/src/deploy/recommended/kubernetes-dashboard.yaml
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl apply -f https://raw.githubusercontent.com/kubernetes/dashboard/v1.10.1/src/deploy/recommended/kubernetes-dashboard.yaml
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;h3 id=&quot;dashboard-access&quot;&gt;Dashboard Access&lt;/h3&gt;
 &lt;p&gt;To Dashboard access from your local workstation you must create a secure channel to your Kubernetes cluster, for it you need run the following command, remember that you need to have installed in your local machien kubectl and config file in your ~/.kube folder.&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl proxy
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl proxy
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;p&gt;Now the channel is open and you can connect to kubernetes Dashboard in:&lt;/p&gt;
 
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;http://localhost:8001/api/v1/namespaces/kube-system/services/https:kubernetes-dashboard:/proxy/
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;http://localhost:8001/api/v1/namespaces/kube-system/services/https:kubernetes-dashboard:/proxy/
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 
 &lt;h2 id=&quot;login&quot;&gt;Login&lt;/h2&gt;
@@ -380,10 +1310,10 @@ http://[kubernete-server-ip]:31111&lt;/p&gt;
 &lt;p&gt;&lt;img src=&quot;/images/k8s-dashboard-login.png&quot; alt=&quot;&quot; /&gt;&lt;/p&gt;
 
 &lt;p&gt;Get the credential using this command:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl get secrets -n kube-system | grep default-token | awk &#39;{print $1}&#39; | xargs -I &#39;{}&#39; kubectl describe secret {} -n kube-system | grep token: | awk &#39;{print $2}&#39;
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;kubectl get secrets -n kube-system | grep default-token | awk &apos;{print $1}&apos; | xargs -I &apos;{}&apos; kubectl describe secret {} -n kube-system | grep token: | awk &apos;{print $2}&apos;
 &lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
 &lt;p&gt;You can get something like this:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;eyJhbGciOiJSUzI1NiIsImtpZCI6IiJ9.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50Iiwia3ViZXJuZXRlcy5pbya56514676
+&lt;div class=&quot;language-plaintext highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;eyJhbGciOiJSUzI1NiIsImtpZCI6IiJ9.eyJpc3MiOiJrdWJlcm5ldGVzL3NlcnZpY2VhY2NvdW50Iiwia3ViZXJuZXRlcy5pbya56514676
 7J2aWNlYWNjb3VudC9uYW1lc3BhY2UiOiJrdWJlLXN5c3RlbSIsImt1YmVybmV0ZXMuaW8vc2VydmljZWFjY291bnQvc2VjcmV0Lm5hbWUi7
 OiJkZWZhdWx0LXRva2VuLWhncTRtIiwia3ViZXJuZXRlcy5pby9zZXJ2aWNlYWNjb3VudC9zZXJ2aWNlLWFjY291bnQubmFtZSI6ImRlZmF1
 bHQiLCJrdWJlcm5ldGVzLmlvL3NlcnZpY2VhY2NvdW50L3NlcnZpY2UtYWNjb3VudC51aWQiOiI2OWY1NzA2Ni1mZDkwLTExZTgtOTYxMi1m
@@ -402,593 +1332,6 @@ ydmljZWFjY291bnQ6a3ViZS1zeXN0ZW06ZGVmYXVsdCydmljZWFjY291bnQ6a3ViZS1zeXN0ZW06ZGVm
         
         
         <category>k8s</category>
-        
-      </item>
-    
-      <item>
-        <title>Deploy Jenkins using docker-compose.</title>
-        <description>&lt;p&gt;In this case I’m going to deploy Jenkins
-To do this I’m going to deploy a Jenkins server in a docker container&lt;/p&gt;
-
-&lt;h3 id=&quot;contents&quot;&gt;CONTENTS.&lt;/h3&gt;
-&lt;ul&gt;
-  &lt;li&gt;Introduction&lt;/li&gt;
-  &lt;li&gt;Environment&lt;/li&gt;
-  &lt;li&gt;Deploy Jekins as docker container.&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;hr /&gt;
-
-&lt;h3 id=&quot;introduction&quot;&gt;Introduction&lt;/h3&gt;
-&lt;p&gt;To deploy our Jenkins I’m going to use docker-compose.
-If you need to install docker compose you can do:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apt-get install python-pip
-pip install docker-compose
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h3 id=&quot;environment&quot;&gt;Environment&lt;/h3&gt;
-&lt;p&gt;For this example we have a Jenkin server running as docker container listening on 8080 port.&lt;/p&gt;
-
-&lt;h3 id=&quot;dockerfile&quot;&gt;Dockerfile&lt;/h3&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;#-------------------------------------------------------
-#
-# Dockerfile to building alpine JENKINS with docker inside
-#
-# build via &#39;docker build -t franitel/jenkins .&#39;
-#
-# Run via &#39;docker container run -d -p 8080:8080 -v /var/run/docker.sock:/var/run
-#-------------------------------------------------------
-from jenkinsci/blueocean
-MAINTAINER franitel &amp;lt;&quot;franitel@gmx.com&quot;&amp;gt;
-
-USER root
-RUN apk --no-cache add shadow &amp;amp;&amp;amp; usermod -aG docker jenkins
-RUN apk --no-cache add sudo
-RUN echo &quot;jenkins ALL=(ALL) NOPASSWD: ALL&quot; &amp;gt;&amp;gt; /etc/sudoers
-USER jenkins
-
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;h3 id=&quot;build-our-jenkins-server&quot;&gt;Build our jenkins server.&lt;/h3&gt;
-&lt;p&gt;Download the Dockerfile from my github&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;git clone ..asdf.as.dfa.fas.dfaf
-
-cd build
-
-docker build -t franitel/jenkins .
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h3 id=&quot;create-the-docker-composeyml-file&quot;&gt;Create the docker-compose.yml file&lt;/h3&gt;
-
-&lt;p&gt;Now you can see some files, for now only we need to see the &lt;a href=&quot;https://raw.githubusercontent.com/franitel/load-balancer/master/haproxy/docker-compose.yml&quot;&gt;docker-compose.yml&lt;/a&gt; file&lt;/p&gt;
-
-&lt;p&gt;vim docker-compose.yml&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;version: &quot;3&quot;
-
-services:
-  jenkinsblue:
-    image: franitel/jenkins:latest
-    ports:
-      - 8080:8080
-      - 50000:50000
-    volumes:
-      - ./data:/var/jenkins_home
-      - /var/run/docker.sock:/var/run/docker.sock
-    privileged: true
-
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;p&gt;1) Clone my git repository with all files&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;git clone https://github.com/franitel/load-balancer.git
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;2) Go to haproxy folder&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;cd haproxy
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;haproxy:
-    image: haproxy:1.6
-    volumes:
-        - ./haproxy:/haproxy-override
-        - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
-    links:
-        - nginx1
-        - nginx2
-        - nginx3
-        - nginx4
-    ports:
-        - &quot;80:80&quot;
-        - &quot;70:70&quot;
-
-nginx1:
-    build: ./web
-    expose:
-        - 80
-nginx2:
-    build: ./web
-    expose:
-        - 80
-nginx3:
-    build: ./web
-    expose:
-        - 80
-nginx4:
-    build: ./web
-    expose:
-        - 80
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;Here we can see all our environment
-3) Run the docker-compose command&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;docker-compose up -d
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;4) In http://localhost:70 port you can see the haproxy statistics&lt;/p&gt;
-
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;user:	  user
-password: pass
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;p&gt;5) To check that all is working fine you can do:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;docker-compose ps
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;6) Go to http://localhost&lt;/p&gt;
-
-&lt;p&gt;Now you can refrest the website (F5) and on each refresch you will see the container hostname in the website, in my case:&lt;/p&gt;
-
-&lt;ul&gt;
-  &lt;li&gt;e40c136075cd&lt;/li&gt;
-  &lt;li&gt;d282ca09a79e&lt;/li&gt;
-  &lt;li&gt;c9e45c1bb0c3&lt;/li&gt;
-  &lt;li&gt;41442643aefd&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;p&gt;7) Here you have the haproxy.cfg file&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;
-global
-  log 127.0.0.1 local0
-  log 127.0.0.1 local1 notice
-  maxconn 4096
-
-defaults
-  log global
-  mode http
-  option httplog
-  option dontlognull
-  timeout connect 5000ms
-  timeout client 50000ms
-  timeout server 50000ms
-
-listen stats
-  bind 0.0.0.0:70
-  mode http
-  stats enable
-  stats hide-version
-  stats scope .
-  stats realm Haproxy\ Statistics
-  stats uri /
-  stats auth user:pass
-
-frontend balancer
-  bind 0.0.0.0:80
-  mode http
-  default_backend web_backends
-
-backend web_backends
-  mode http
-  option forwardfor
-  balance roundrobin
-  server nginx1 nginx1:80 check
-  server nginx2 nginx2:80 check
-  server nginx3 nginx3:80 check
-  server nginx4 nginx4:80 check
-  option httpchk GET /
-  http-check expect status 200
-
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-</description>
-        <pubDate>Mon, 15 May 2017 00:00:00 +0200</pubDate>
-        <link>/jenkins/2017/05/15/deploy-jenkins-as-container/</link>
-        <guid isPermaLink="true">/jenkins/2017/05/15/deploy-jenkins-as-container/</guid>
-        
-        <category>jenkins</category>
-        
-        <category>CICD</category>
-        
-        
-        <category>jenkins</category>
-        
-      </item>
-    
-      <item>
-        <title>HAPROXY using docker-compose.</title>
-        <description>&lt;p&gt;In this second post about LoadBalancers we are going to deploy an haproxy in the easy way.&lt;/p&gt;
-
-&lt;h3 id=&quot;contents&quot;&gt;CONTENTS.&lt;/h3&gt;
-&lt;ul&gt;
-  &lt;li&gt;Introduction&lt;/li&gt;
-  &lt;li&gt;Environment&lt;/li&gt;
-  &lt;li&gt;Deploy haproxy&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;hr /&gt;
-
-&lt;h3 id=&quot;introduction&quot;&gt;Introduction&lt;/h3&gt;
-&lt;p&gt;To deploy our haproxy we are going to use docker-compose.
-If you need to install docker compose you can do:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;apt-get install python-pip
-pip install docker-compose
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h3 id=&quot;environment&quot;&gt;Environment&lt;/h3&gt;
-&lt;p&gt;For this example we have 5 servers:
-1 HAproxy server.
-4 nginx servers.&lt;/p&gt;
-
-&lt;p&gt;The HAproxy is listening on port 80, when we recei&lt;/p&gt;
-
-&lt;h3 id=&quot;deploy-haproxy-with-4-nginx-servers&quot;&gt;Deploy haproxy with 4 nginx servers&lt;/h3&gt;
-&lt;p&gt;1) Clone my git repository with all files&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;git clone https://github.com/franitel/load-balancer.git
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;2) Go to haproxy folder&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;cd haproxy
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;Now you can see some files, for now only we need to see the &lt;a href=&quot;https://raw.githubusercontent.com/franitel/load-balancer/master/haproxy/docker-compose.yml&quot;&gt;docker-compose.yml&lt;/a&gt; file&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;haproxy:
-    image: haproxy:1.6
-    volumes:
-        - ./haproxy:/haproxy-override
-        - ./haproxy/haproxy.cfg:/usr/local/etc/haproxy/haproxy.cfg:ro
-    links:
-        - nginx1
-        - nginx2
-        - nginx3
-        - nginx4
-    ports:
-        - &quot;80:80&quot;
-        - &quot;70:70&quot;
-
-nginx1:
-    build: ./web
-    expose:
-        - 80
-nginx2:
-    build: ./web
-    expose:
-        - 80
-nginx3:
-    build: ./web
-    expose:
-        - 80
-nginx4:
-    build: ./web
-    expose:
-        - 80
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;Here we can see all our environment
-3) Run the docker-compose command&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;docker-compose up -d
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;4) In http://localhost:70 port you can see the haproxy statistics&lt;/p&gt;
-
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;user:	  user
-password: pass
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;p&gt;5) To check that all is working fine you can do:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;docker-compose ps
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;6) Go to http://localhost&lt;/p&gt;
-
-&lt;p&gt;Now you can refrest the website (F5) and on each refresch you will see the container hostname in the website, in my case:&lt;/p&gt;
-
-&lt;ul&gt;
-  &lt;li&gt;e40c136075cd&lt;/li&gt;
-  &lt;li&gt;d282ca09a79e&lt;/li&gt;
-  &lt;li&gt;c9e45c1bb0c3&lt;/li&gt;
-  &lt;li&gt;41442643aefd&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;p&gt;7) Here you have the haproxy.cfg file&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;
-global
-  log 127.0.0.1 local0
-  log 127.0.0.1 local1 notice
-  maxconn 4096
-
-defaults
-  log global
-  mode http
-  option httplog
-  option dontlognull
-  timeout connect 5000ms
-  timeout client 50000ms
-  timeout server 50000ms
-
-listen stats
-  bind 0.0.0.0:70
-  mode http
-  stats enable
-  stats hide-version
-  stats scope .
-  stats realm Haproxy\ Statistics
-  stats uri /
-  stats auth user:pass
-
-frontend balancer
-  bind 0.0.0.0:80
-  mode http
-  default_backend web_backends
-
-backend web_backends
-  mode http
-  option forwardfor
-  balance roundrobin
-  server nginx1 nginx1:80 check
-  server nginx2 nginx2:80 check
-  server nginx3 nginx3:80 check
-  server nginx4 nginx4:80 check
-  option httpchk GET /
-  http-check expect status 200
-
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-</description>
-        <pubDate>Mon, 01 May 2017 00:00:00 +0200</pubDate>
-        <link>/loadbalancer/2017/05/01/deploy-haproxy-using-docker-compose/</link>
-        <guid isPermaLink="true">/loadbalancer/2017/05/01/deploy-haproxy-using-docker-compose/</guid>
-        
-        <category>haproxy</category>
-        
-        <category>loadbalancing</category>
-        
-        
-        <category>loadbalancer</category>
-        
-      </item>
-    
-      <item>
-        <title>Load Balancing with haproxy.</title>
-        <description>&lt;p&gt;Today I’m going to start a series of LoadBalancers posts.
-In this first post I’m going to talk about HAPROXY.&lt;/p&gt;
-&lt;h3 id=&quot;contents&quot;&gt;CONTENTS.&lt;/h3&gt;
-&lt;ul&gt;
-  &lt;li&gt;Introduction about HAPROXY&lt;/li&gt;
-  &lt;li&gt;Environment.&lt;/li&gt;
-  &lt;li&gt;Install haproxy.&lt;/li&gt;
-  &lt;li&gt;Configure haproxy.cfg&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;hr /&gt;
-
-&lt;h3 id=&quot;introducction&quot;&gt;Introducction.&lt;/h3&gt;
-&lt;h4 id=&quot;definition&quot;&gt;Definition:&lt;/h4&gt;
-&lt;p&gt;As the haproxy website said:   &lt;strong&gt;haproxy&lt;/strong&gt; is an Open Source Software to do Load Balancer
-and Application Delivery Controller.
-What does this mean?, basically you can use haproxy to route traffic regardless of the protocol,
-for example it could provide load balancing to:&lt;/p&gt;
-
-&lt;ul&gt;
-  &lt;li&gt;&lt;strong&gt;Webservers:&lt;/strong&gt; Such as a number of hosts running Apache, nginx, lighttped, etc.&lt;/li&gt;
-  &lt;li&gt;&lt;strong&gt;Mail servers:&lt;/strong&gt; Such as a small pool of hosts running postfix, exim4, qpsmtpd, etc.&lt;/li&gt;
-  &lt;li&gt;&lt;strong&gt;Arbitrary TCP services:&lt;/strong&gt; Such as APIs implemented in go, lua, or node.js.&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;h4 id=&quot;load-balanching-modes&quot;&gt;Load-Balanching &lt;strong&gt;MODES&lt;/strong&gt;&lt;/h4&gt;
-
-&lt;p&gt;There are various different modes, which may be specified via the “balance” directive, in the backend section. 
-The three most common approaches are:&lt;/p&gt;
-
-&lt;ul&gt;
-  &lt;li&gt;&lt;strong&gt;balance roundrobin:&lt;/strong&gt; Distributing each request in turn to the next server.&lt;/li&gt;
-  &lt;li&gt;&lt;strong&gt;balance leastconn:&lt;/strong&gt; Distributing each incoming request to the least loaded backed we have.&lt;/li&gt;
-  &lt;li&gt;&lt;strong&gt;balance source:&lt;/strong&gt;	Distribute each request to a particular server, based upon the hash of the source IP making that request.&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;p&gt;The most popular use-case though would be directing traffic to webservers. 
-In this next example I’ll show connections made to a single IP address can be passed to four backend hosts.&lt;/p&gt;
-
-&lt;h3 id=&quot;environment&quot;&gt;Environment&lt;/h3&gt;
-&lt;p&gt;The Environment will consist of 2 parts, the FrontEnd and the BackEnd.&lt;/p&gt;
-
-&lt;p&gt;The FrontEnd is a machine with haproxy listening on 80 port :&lt;/p&gt;
-&lt;ul&gt;
-  &lt;li&gt;haproxy port 80&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;p&gt;And The BackEnd are 4 nginx server listening on 8081 8082 8083 8084:&lt;/p&gt;
-&lt;ul&gt;
-  &lt;li&gt;nginx1  port 8081&lt;/li&gt;
-  &lt;li&gt;nginx2  port 8082&lt;/li&gt;
-  &lt;li&gt;nginx3  port 8083&lt;/li&gt;
-  &lt;li&gt;nginx4  port 8084&lt;/li&gt;
-&lt;/ul&gt;
-
-&lt;h3 id=&quot;install-haproxy&quot;&gt;Install haproxy.&lt;/h3&gt;
-&lt;p&gt;In this case we are going to do the setup in Ubuntu:bionic:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;sudo apt-get update
-sudo apt-get install haproxy
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h3 id=&quot;configure-haproxycfg&quot;&gt;Configure haproxy.cfg&lt;/h3&gt;
-
-&lt;p&gt;sudo vim /etc/haproxy/haproxy.cfg&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;global
-        log     /dev/log    local0
-        log     /dev/log    local1 notice
-        chroot  /var/lib/haproxy
-        user    haproxy
-        group   haproxy
-
-defaults
-        log     global
-        mode    http
-        option  httplog
-        option  dontlognull
-
-#
-#  Listen on *:80 - Send traffic to the backend named &quot;nginx&quot;
-#
-frontend www-http
-    bind *:80
-    default_backend nginx
-
-#
-# Back-end definition.
-#
-backend nginx
-    mode http
-    balance roundrobin
-	stick-table type ip size 2000k expire 30m
-	stick on src
-    server nginx1 10.0.0.10:8081 check
-    server nginx2 10.0.0.20:8082 check
-    server nginx3 10.0.0.30:8083 check
-    server nginx4 10.0.0.40:8084 check
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;p&gt;In the backend we are specified to use mode http with balance roundrobin, also we have stick-table,
-this is keeping the session between the client and the final server.&lt;/p&gt;
-
-&lt;p&gt;In the next post I’ll deploy an haproxy using docker-compose.yml&lt;/p&gt;
-
-</description>
-        <pubDate>Fri, 14 Apr 2017 00:00:00 +0200</pubDate>
-        <link>/loadbalancer/2017/04/14/loadbalancer-with-haproxy/</link>
-        <guid isPermaLink="true">/loadbalancer/2017/04/14/loadbalancer-with-haproxy/</guid>
-        
-        <category>haproxy</category>
-        
-        <category>loadbalancing</category>
-        
-        
-        <category>loadbalancer</category>
-        
-      </item>
-    
-      <item>
-        <title>Deploy Docker Swarm cluster multi-master.</title>
-        <description>&lt;h3 id=&quot;description&quot;&gt;Description&lt;/h3&gt;
-&lt;p&gt;In this post I’m going to setup a docker swarm cluster using 3 nodes where all nodes are master.&lt;/p&gt;
-
-&lt;h4 id=&quot;system-resources&quot;&gt;System Resources&lt;/h4&gt;
-&lt;p&gt;we need 3 centos 7 with the following configuration:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm1  --&amp;gt;  172.26.12.1
-swarm2  --&amp;gt;  172.26.12.2
-swarm3  --&amp;gt;  172.26.12.3
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;h4 id=&quot;install-docker-ce-in-all-servers&quot;&gt;Install docker-ce in all servers&lt;/h4&gt;
-
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarmX#&amp;gt; sudo yum remove docker docker-client docker-client-latest docker-common docker-latest docker-latest-logrotate docker-logrotate docker-engine
-swarmX#&amp;gt; sudo yum install -y yum-utils device-mapper-persistent-data lvm2
-swarmX#&amp;gt; sudo yum-config-manager --add-repo https://download.docker.com/linux/centos/docker-ce.repo
-swarmX#&amp;gt; sudo yum install docker-ce
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h4 id=&quot;initialize-the-cluster-in-swarm1&quot;&gt;Initialize the cluster in swarm1&lt;/h4&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm1#&amp;gt;   docker swarm init --advertise-addr 172.26.12.1
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h4 id=&quot;show-the-tokens&quot;&gt;Show the tokens&lt;/h4&gt;
-
-&lt;p&gt;worker token&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm1#&amp;gt;  docker swarm join-token worker
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;p&gt;master token&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm1#&amp;gt;  docker swarm join-token manager
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h4 id=&quot;join-nodes-using-the-master-token--run-in-swarm2-and-swarm3&quot;&gt;Join nodes using the master token. ( Run in swarm2 and swarm3)&lt;/h4&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm2#&amp;gt; docker swarm join --token SWMTKN-1-4pipgzprgeee73d8h3hwwakp3dx6aes6dsgqs
-
-swarm3#&amp;gt; docker swarm join --token SWMTKN-1-4pipgzprgeee73d8h3hwwakp3dx6aes6dsgqs
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h4 id=&quot;check-nodes-in-the-cluster&quot;&gt;check nodes in the cluster&lt;/h4&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm1#&amp;gt; docker node ls
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h4 id=&quot;deploy-a-service-in-cluster-swarm&quot;&gt;Deploy a service in cluster swarm&lt;/h4&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm1#&amp;gt; docker service create --replicas 3 -p 80:80 --name web1 serviceName nginx
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h4 id=&quot;check-the-service&quot;&gt;Check the service&lt;/h4&gt;
-
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;swarm1#&amp;gt; docker service ls
-swarm1#&amp;gt; docker service ps web1
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-</description>
-        <pubDate>Mon, 23 Jan 2017 00:00:00 +0100</pubDate>
-        <link>/docker/2017/01/23/deploy-docker-swarm-cluster/</link>
-        <guid isPermaLink="true">/docker/2017/01/23/deploy-docker-swarm-cluster/</guid>
-        
-        <category>docker</category>
-        
-        <category>swarm</category>
-        
-        
-        <category>docker</category>
-        
-      </item>
-    
-      <item>
-        <title>Docker-Machine Static IP Address.</title>
-        <description>&lt;p&gt;In this case we are going to modify the bootlocal.sh script to use static ip addres in vm generated using docker-machine.&lt;/p&gt;
-
-&lt;h2 id=&quot;static-ip-address&quot;&gt;Static IP Address:&lt;/h2&gt;
-
-&lt;p&gt;Connect to the server and edit the bootlocal.sh file:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;docker-machine ssh swarm-master1
-vi /var/lib/boot2docker/bootlocal.sh
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;p&gt;Modify the bootlocal.sh script:&lt;/p&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;&lt;span class=&quot;c&quot;&gt;#!/bin/sh&lt;/span&gt;
-&lt;span class=&quot;nb&quot;&gt;kill cat&lt;/span&gt; /var/run/udhcpc.eth0.pid
-ifconfig eth2 172.26.100.101 netmask 255.255.255.0 up
-&lt;span class=&quot;nb&quot;&gt;kill cat&lt;/span&gt; /var/run/udhcpc.eth1.pid
-ifconfig eth0 192.168.17.101 netmask 255.255.255.0 up
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-</description>
-        <pubDate>Wed, 07 Sep 2016 00:00:00 +0200</pubDate>
-        <link>/kvm/2016/09/07/docker-machine-static-ip/</link>
-        <guid isPermaLink="true">/kvm/2016/09/07/docker-machine-static-ip/</guid>
-        
-        <category>kvm</category>
-        
-        <category>docker</category>
-        
-        <category>docker-machine</category>
-        
-        
-        <category>kvm</category>
-        
-      </item>
-    
-      <item>
-        <title>Docker-Machine with kvm driver.</title>
-        <description>&lt;h2 id=&quot;install-docker-machine&quot;&gt;Install Docker-Machine:&lt;/h2&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;curl -L https://github.com/docker/machine/releases/download/v0.15.0/docker-machine-$(uname -s)-$(uname -m)
-chmod +x /tmp/docker-machine &amp;amp;&amp;amp;
-sudo cp /tmp/docker-machine /usr/local/bin/docker-machine
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;h2 id=&quot;install-kvm-driver&quot;&gt;Install kvm driver:&lt;/h2&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;sudo curl -L https://github.com/dhiltgen/docker-machine-kvm/releases/download/v0.7.0/docker-machine-driver -o /usr/local/bin/docker-machine-driver-kvm
-sudo chmod +x /usr/local/bin/docker-machine-driver-kvm
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-
-&lt;h2 id=&quot;create-vm&quot;&gt;Create VM:&lt;/h2&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;docker-machine create -d kvm dm-swarm1
-docker-machine create -d kvm dm-swarm2
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-&lt;h2 id=&quot;connect-to-vm&quot;&gt;Connect to VM&lt;/h2&gt;
-&lt;div class=&quot;highlighter-rouge&quot;&gt;&lt;div class=&quot;highlight&quot;&gt;&lt;pre class=&quot;highlight&quot;&gt;&lt;code&gt;docker-machine ssh dm-swarm1
-&lt;/code&gt;&lt;/pre&gt;&lt;/div&gt;&lt;/div&gt;
-</description>
-        <pubDate>Tue, 06 Sep 2016 00:00:00 +0200</pubDate>
-        <link>/kvm/2016/09/06/docker-machine-with-kvm-driver/</link>
-        <guid isPermaLink="true">/kvm/2016/09/06/docker-machine-with-kvm-driver/</guid>
-        
-        <category>kvm</category>
-        
-        
-        <category>kvm</category>
         
       </item>
     

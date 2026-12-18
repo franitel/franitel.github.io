@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 320" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect width="820" height="320" fill="#0f172a"/>
+  <text x="20" y="34" fill="#e2e8f0" font-size="18" font-weight="700">MCP + skills: the two halves of an agent toolbox</text>
+
+  <rect x="300" y="70" width="220" height="90" rx="8" fill="#1e293b" stroke="#38bdf8"/>
+  <text x="410" y="100" fill="#7dd3fc" font-size="15" text-anchor="middle" font-weight="700">Agent host</text>
+  <text x="410" y="122" fill="#94a3b8" font-size="12" text-anchor="middle">loop + model + permissions</text>
+  <text x="410" y="142" fill="#64748b" font-size="11" text-anchor="middle">decides what to call</text>
+
+  <rect x="40" y="70" width="200" height="90" rx="8" fill="#1e293b" stroke="#a78bfa"/>
+  <text x="140" y="94" fill="#c4b5fd" font-size="14" text-anchor="middle" font-weight="700">MCP servers</text>
+  <text x="140" y="116" fill="#cbd5e1" font-size="11" text-anchor="middle">tools / resources / prompts</text>
+  <text x="140" y="134" fill="#94a3b8" font-size="11" text-anchor="middle">JSON-RPC, stdio or HTTP</text>
+  <text x="140" y="152" fill="#64748b" font-size="11" text-anchor="middle">lazy-loaded on demand</text>
+  <line x1="240" y1="115" x2="300" y2="115" stroke="#a78bfa" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="580" y="70" width="200" height="90" rx="8" fill="#1e293b" stroke="#22c55e"/>
+  <text x="680" y="94" fill="#86efac" font-size="14" text-anchor="middle" font-weight="700">Skills</text>
+  <text x="680" y="116" fill="#cbd5e1" font-size="11" text-anchor="middle">SKILL.md + frontmatter</text>
+  <text x="680" y="134" fill="#94a3b8" font-size="11" text-anchor="middle">progressive disclosure</text>
+  <text x="680" y="152" fill="#64748b" font-size="11" text-anchor="middle">versioned in git</text>
+  <line x1="580" y1="115" x2="520" y2="115" stroke="#22c55e" stroke-width="2" marker-end="url(#arr)"/>
+
+  <text x="40" y="210" fill="#94a3b8" font-size="13">MCP = what the agent can REACH (live capabilities: DB, APIs, memory). Skills = how it should DO a job (reusable procedure).</text>
+  <text x="40" y="234" fill="#64748b" font-size="12">A skill can call MCP tools; memory MCP stores knowledge, a skill retrieves and applies it. Permissions differ per agent.</text>
+  <text x="40" y="258" fill="#64748b" font-size="12">Lesson: heavy MCP startup (ChromaDB + torch ~40s) kills the handshake - lazy-init on first call.</text>
+</svg>

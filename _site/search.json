@@ -1,6 +1,54 @@
 [
   
   {
+    "title"    : "Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit",
+    "category" : "",
+    "tags"     : "llama.cpp, speculative-decoding, mtp, dflash2, mmproj, local-llm",
+    "url"      : "/ai/2026/12/16/speeding-up-local-llms/",
+    "date"     : "2026-12-16 00:00:00 +0100"
+    } ,
+    
+  {
+    "title"    : "llama.cpp vs Ollama vs vLLM: choosing your local OpenAI-compatible server",
+    "category" : "",
+    "tags"     : "llama.cpp, ollama, vllm, local-llm",
+    "url"      : "/ai/2026/12/14/llama-cpp-vs-ollama-vs-vllm/",
+    "date"     : "2026-12-14 00:00:00 +0100"
+    } ,
+    
+  {
+    "title"    : "Looped MoE and text diffusion: what&#39;s next for local models",
+    "category" : "",
+    "tags"     : "moe, diffusion, local-llm, research",
+    "url"      : "/ai/2026/12/10/looped-moe-and-diffusion/",
+    "date"     : "2026-12-10 00:00:00 +0100"
+    } ,
+    
+  {
+    "title"    : "Running a 35B MoE locally on 8GB VRAM and 32GB RAM",
+    "category" : "",
+    "tags"     : "llama.cpp, local-llm, moe, quantization",
+    "url"      : "/ai/2026/12/05/running-a-35b-moe-locally/",
+    "date"     : "2026-12-05 00:00:00 +0100"
+    } ,
+    
+  {
+    "title"    : "Ternary models: a 27B that fits entirely in your GPU",
+    "category" : "",
+    "tags"     : "quantization, ternary, local-llm, huggingface",
+    "url"      : "/ai/2026/11/24/ternary-27b-fits-in-gpu/",
+    "date"     : "2026-11-24 00:00:00 +0100"
+    } ,
+    
+  {
+    "title"    : "MCP and agent skills: the two halves of an agent&#39;s toolbox",
+    "category" : "",
+    "tags"     : "mcp, skills, agents, opencode",
+    "url"      : "/ai/2025/10/18/mcp-and-agent-skills/",
+    "date"     : "2025-10-18 00:00:00 +0200"
+    } ,
+    
+  {
     "title"    : "Openshift: Create project, Deploy and Expose an APP.",
     "category" : "",
     "tags"     : "openshift",
@@ -85,8 +133,7 @@
     "category" : "",
     "tags"     : "k8s",
     "url"      : "/k8s/2016/02/10/basic-kubernetes-setup/",
-    "date"     : "2016-02-10 13:03:11 +0000"
+    "date"     : "2016-02-10 14:03:11 +0100"
     } 
     
   ]
-

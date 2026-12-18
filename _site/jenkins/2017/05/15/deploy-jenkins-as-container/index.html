@@ -5,12 +5,13 @@
 <meta charset="" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Deploy Jenkins using docker-compose.</title>
-<meta name="description" content="Un espacio para compartir">
+<meta name="description" content="Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath.">
 
 <link rel="profile" href="http://gmpg.org/xfn/11" />
 <link rel="stylesheet" href="//netdna.bootstrapcdn.com/bootstrap/3.1.1/css/bootstrap.min.css">
 <link rel="stylesheet" href="//netdna.bootstrapcdn.com/font-awesome/4.6.3/css/font-awesome.css">
 <link rel="stylesheet" type="text/css" media="all" href="/css/style.css" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/modern.css?v=7" />
 <link rel="stylesheet" type="text/css" media="all" href="/css/jquery.mmenu.all.css" />
 <link rel="stylesheet" href="/css/highlightjs.piperita.css">
 
@@ -46,7 +47,7 @@
 
     <nav id="my-menu">
   <div>
-    <p>Sysops Blog</p>
+    <p>AI Systems Engineer</p>
     <ul class="pages">
       <li><a href="/"><i class="fa fa-home"></i> Home</a></li>
       <li><a href="/posts/"><i class="fa fa-archive"></i>All Posts</a></li>
@@ -147,6 +148,18 @@
           
             
           
+            
+          
+            
+          
+            
+          
+            
+          
+            
+          
+            
+          
           </ol>
         
         <hr>
@@ -165,7 +178,7 @@ To do this I’m going to deploy a Jenkins server in a docker container</p>
 <h3 id="introduction">Introduction</h3>
 <p>To deploy our Jenkins I’m going to use docker-compose.
 If you need to install docker compose you can do:</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>apt-get install python-pip
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>apt-get install python-pip
 pip install docker-compose
 </code></pre></div></div>
 
@@ -173,7 +186,7 @@ pip install docker-compose
 <p>For this example we have a Jenkin server running as docker container listening on 8080 port.</p>
 
 <h3 id="dockerfile">Dockerfile</h3>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>#-------------------------------------------------------
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>#-------------------------------------------------------
 #
 # Dockerfile to building alpine JENKINS with docker inside
 #
@@ -193,7 +206,7 @@ USER jenkins
 </code></pre></div></div>
 <h3 id="build-our-jenkins-server">Build our jenkins server.</h3>
 <p>Download the Dockerfile from my github</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git clone ..asdf.as.dfa.fas.dfaf
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git clone ..asdf.as.dfa.fas.dfaf
 
 cd build
 
@@ -205,7 +218,7 @@ docker build -t franitel/jenkins .
 <p>Now you can see some files, for now only we need to see the <a href="https://raw.githubusercontent.com/franitel/load-balancer/master/haproxy/docker-compose.yml">docker-compose.yml</a> file</p>
 
 <p>vim docker-compose.yml</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>version: "3"
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>version: "3"
 
 services:
   jenkinsblue:
@@ -221,12 +234,12 @@ services:
 </code></pre></div></div>
 
 <p>1) Clone my git repository with all files</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git clone https://github.com/franitel/load-balancer.git
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>git clone https://github.com/franitel/load-balancer.git
 </code></pre></div></div>
 <p>2) Go to haproxy folder</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>cd haproxy
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>cd haproxy
 </code></pre></div></div>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>haproxy:
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>haproxy:
     image: haproxy:1.6
     volumes:
         - ./haproxy:/haproxy-override
@@ -259,16 +272,16 @@ nginx4:
 </code></pre></div></div>
 <p>Here we can see all our environment
 3) Run the docker-compose command</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>docker-compose up -d
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>docker-compose up -d
 </code></pre></div></div>
 <p>4) In http://localhost:70 port you can see the haproxy statistics</p>
 
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>user:	  user
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>user:	  user
 password: pass
 </code></pre></div></div>
 
 <p>5) To check that all is working fine you can do:</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>docker-compose ps
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>docker-compose ps
 </code></pre></div></div>
 <p>6) Go to http://localhost</p>
 
@@ -282,7 +295,7 @@ password: pass
 </ul>
 
 <p>7) Here you have the haproxy.cfg file</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>
 global
   log 127.0.0.1 local0
   log 127.0.0.1 local1 notice
@@ -363,16 +376,16 @@ backend web_backends
       <div class="content-panel related clearfix">
         
         <div class="related-header">
-          <a href="/openshift/2018/12/15/openshift-deploy-app/">Next Reading</a>
+          <a href="/ai/2026/12/16/speeding-up-local-llms/">Next Reading</a>
         </div>
           <div class="title">
-            <a href="/openshift/2018/12/15/openshift-deploy-app/">Openshift: Create project, Deploy and Expose an APP.</a>
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</a>
           </div>
           <div class="excerpt">
              
-              .
+              The techniques that actually make local models fast and usable — speculative decoding (MTP, DFlash2), vision (mmproj), MoE offload, and the memory knobs — with measured numbers.
              
-            <a href="/openshift/2018/12/15/openshift-deploy-app/">... continue reading</a>
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">... continue reading</a>
           </div>
         
         <hr />

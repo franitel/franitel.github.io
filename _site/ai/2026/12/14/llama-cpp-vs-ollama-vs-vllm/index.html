@@ -1,0 +1,402 @@
+<!DOCTYPE html>
+<html lang="es">
+<meta charset="UTF-8">
+    <head>
+<meta charset="" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>llama.cpp vs Ollama vs vLLM: choosing your local OpenAI-compatible server</title>
+<meta name="description" content="Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath.">
+
+<link rel="profile" href="http://gmpg.org/xfn/11" />
+<link rel="stylesheet" href="//netdna.bootstrapcdn.com/bootstrap/3.1.1/css/bootstrap.min.css">
+<link rel="stylesheet" href="//netdna.bootstrapcdn.com/font-awesome/4.6.3/css/font-awesome.css">
+<link rel="stylesheet" type="text/css" media="all" href="/css/style.css" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/modern.css?v=7" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/jquery.mmenu.all.css" />
+<link rel="stylesheet" href="/css/highlightjs.piperita.css">
+
+<!-- Favicons generated at http://realfavicongenerator.net/ -->
+<link rel="apple-touch-icon" sizes="57x57" href="/favicons/apple-touch-icon-57x57.png">
+<link rel="apple-touch-icon" sizes="60x60" href="/favicons/apple-touch-icon-60x60.png">
+<link rel="apple-touch-icon" sizes="72x72" href="/favicons/apple-touch-icon-72x72.png">
+<link rel="apple-touch-icon" sizes="76x76" href="/favicons/apple-touch-icon-76x76.png">
+<link rel="apple-touch-icon" sizes="114x114" href="/favicons/apple-touch-icon-114x114.png">
+<link rel="apple-touch-icon" sizes="120x120" href="/favicons/apple-touch-icon-120x120.png">
+<link rel="apple-touch-icon" sizes="144x144" href="/favicons/apple-touch-icon-144x144.png">
+<link rel="apple-touch-icon" sizes="152x152" href="/favicons/apple-touch-icon-152x152.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/favicons/apple-touch-icon-180x180.png">
+<link rel="icon" type="image/png" href="/favicons/favicon-32x32.png" sizes="32x32">
+<link rel="icon" type="image/png" href="/favicons/android-chrome-192x192.png" sizes="192x192">
+<link rel="icon" type="image/png" href="/favicons/favicon-96x96.png" sizes="96x96">
+<link rel="icon" type="image/png" href="/favicons/favicon-16x16.png" sizes="16x16">
+<link rel="manifest" href="/favicons/manifest.json">
+<link rel="shortcut icon" href="/images/avatar.jpg">
+<meta name="msapplication-TileColor" content="#da532c">
+<meta name="msapplication-TileImage" content="/favicons/mstile-144x144.png">
+<meta name="msapplication-config" content="/favicons/browserconfig.xml">
+<meta name="theme-color" content="#ffffff">
+
+
+<!-- Go to www.addthis.com/dashboard to customize your tools -->
+<script type="text/javascript" src="//s7.addthis.com/js/300/addthis_widget.js#pubid=1668b6c5"></script>
+
+</head>
+
+
+    <body>
+
+    <nav id="my-menu">
+  <div>
+    <p>AI Systems Engineer</p>
+    <ul class="pages">
+      <li><a href="/"><i class="fa fa-home"></i> Home</a></li>
+      <li><a href="/posts/"><i class="fa fa-archive"></i>All Posts</a></li>
+      <li><a href="/search/"><i class="fa fa-search"></i>Search</a></li>
+      <li><a href="/about/"><i class="fa fa-user"></i>About</a></li>
+    </ul>
+    <p class="links">
+      
+      
+      
+      <a href="https://github.com/franitel" target="_new"><i class="fa fa-github-alt"></i></a>
+      
+      
+      
+    </p>
+  </div>
+</nav>
+<div class="menu-button" href="#menu"><i class="fa fa-bars"></i></div>
+
+
+    <div class="page-content">
+      <div class="wrap">
+      
+
+<div class="container-fluid single">
+  <div class="row">
+
+    <div itemscope itemtype="http://schema.org/Article" class="col-md-12 article">
+      
+
+      <h1 class="header" itemprop="name">llama.cpp vs Ollama vs vLLM: choosing your local OpenAI-compatible server</h1>
+
+      <div class="author">
+        <small><i>
+          by
+          <span itemprop="author">
+            
+            
+            <span itemprop="author" itemscope itemtype="http://schema.org/Person">
+              <span itemprop="name">Francisco José Rodríguez Rubio</span>
+            </span>
+            
+            
+          </span>,
+          <span itemprop="datePublished" content="2014-08-28">
+            <!-- Snippet para establecer meses a español -->
+            
+            December
+            
+            14
+             , 2026
+          </span>
+          in ai category.
+        </i></small>
+      </div>
+
+      <div class="read-time">
+        <small>
+          3 minuto(s) de lectura
+        </small>
+      </div>
+
+      <div class="content-panel content">
+      
+        <hr>
+        <span itemprop="articleBody"><h2 id="tldr">TL;DR</h2>
+
+<ul>
+  <li>All three speak the <strong>OpenAI API</strong>, so switching between them costs one base URL.</li>
+  <li><strong>llama.cpp</strong> is the only one with a quant ladder and offload flags — the one that makes big MoE models viable on small GPUs.</li>
+  <li><strong>Ollama</strong> is the “it just works” option; <strong>vLLM</strong> wins on concurrency at scale and is usually the wrong tool on 8 GiB.</li>
+</ul>
+
+<p><img src="/images/runtimes.svg" alt="Server topology" /></p>
+
+<h2 id="why-this-matters">Why this matters</h2>
+
+<p>If you run local models, the question is not “which model” first — it is “which server exposes it”. Clients (opencode, scripts, IDEs) don’t care which one sits behind the endpoint. What changes is control, effort, and throughput.</p>
+
+<p>Cadence matters more than any single version number: llama.cpp ships roughly one build per day, so any version you read in a post is stale within a week. Check the release notes for the build you install.</p>
+
+<h2 id="the-comparison">The comparison</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th> </th>
+      <th>llama.cpp</th>
+      <th>Ollama</th>
+      <th>vLLM</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Default port</td>
+      <td><code class="language-plaintext highlighter-rouge">:8080/v1</code></td>
+      <td><code class="language-plaintext highlighter-rouge">:11434/v1</code></td>
+      <td><code class="language-plaintext highlighter-rouge">:8000/v1</code></td>
+    </tr>
+    <tr>
+      <td>Format focus</td>
+      <td>GGUF quants (every size)</td>
+      <td>Curated model library</td>
+      <td>HF safetensors</td>
+    </tr>
+    <tr>
+      <td>Control</td>
+      <td>Maximum (flags, offload, MTP)</td>
+      <td>Minimal (model names)</td>
+      <td>Serving-grade (batching, PagedAttention)</td>
+    </tr>
+    <tr>
+      <td>Best for</td>
+      <td>Consumer hardware, agentic tooling</td>
+      <td>“I want it to just work”</td>
+      <td>Concurrency / throughput on real GPUs</td>
+    </tr>
+    <tr>
+      <td>Effort</td>
+      <td>Medium (flags matter)</td>
+      <td>Low</td>
+      <td>Higher (VRAM-hungry configs)</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="what-you-actually-get-per-server">What you actually get, per server</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Capability</th>
+      <th>llama.cpp</th>
+      <th>Ollama</th>
+      <th>vLLM</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Quant ladder (IQ2_S → Q6)</td>
+      <td>Yes</td>
+      <td>Partial (curated quants)</td>
+      <td>No (safetensors)</td>
+    </tr>
+    <tr>
+      <td>MoE experts to RAM (<code class="language-plaintext highlighter-rouge">-ncmoe</code>)</td>
+      <td>Yes</td>
+      <td>No</td>
+      <td>No</td>
+    </tr>
+    <tr>
+      <td>Speculative drafting (MTP / DFlash2)</td>
+      <td>Yes</td>
+      <td>No</td>
+      <td>Yes (own scheduler)</td>
+    </tr>
+    <tr>
+      <td>Continuous batching</td>
+      <td>Limited</td>
+      <td>Limited</td>
+      <td>Yes</td>
+    </tr>
+    <tr>
+      <td>Agentic tool-calling on 8 GiB</td>
+      <td>Yes, with offload</td>
+      <td>Yes, small models</td>
+      <td>Poor on 8 GiB</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Two more open options worth knowing: <strong>LocalAI</strong> (<code class="language-plaintext highlighter-rouge">:8080/v1</code>, drop-in OpenAI shim over many backends) and <strong>Jan</strong> (desktop app, <code class="language-plaintext highlighter-rouge">:1337/v1</code>). LM Studio is excluded on purpose — it is proprietary, and this blog only recommends open-source software.</p>
+
+<p>Repos: <a href="https://github.com/ggml-org/llama.cpp">ggml-org/llama.cpp</a>, <a href="https://github.com/ollama/ollama">ollama/ollama</a>, <a href="https://github.com/vllm-project/vllm">vllm-project/vllm</a>, <a href="https://github.com/mudler/LocalAI">mudler/LocalAI</a>, <a href="https://github.com/jan-io/jan">jan-io/jan</a>.</p>
+
+<h2 id="honesty-about-numbers">Honesty about numbers</h2>
+
+<p>The only throughput figures I have <strong>measured myself</strong> are llama.cpp on my rig (8 GiB VRAM + 32 GB RAM, 35B MoE): ~62 tok/s baseline, ~104–110 with MTP, ~1000–1400 prefill at 128k. I have <strong>not</strong> measured Ollama or vLLM on this hardware, so I don’t quote speed for them — the tables above are about capabilities, not throughput.</p>
+
+<h2 id="how-i-pick">How I pick</h2>
+
+<ol>
+  <li><strong>Consumer hardware, 8GB VRAM + RAM offload</strong> → llama.cpp.</li>
+  <li><strong>Simplest possible setup, model management</strong> → Ollama. Pull, run, done.</li>
+  <li><strong>Serving many concurrent requests on a real GPU</strong> → vLLM. Batching and PagedAttention win at scale.</li>
+</ol>
+
+<h2 id="measure-it-yourself">Measure it yourself</h2>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="c"># llama.cpp</span>
+llama-server <span class="nt">-m</span> model.gguf <span class="nt">-ngl</span> 99 <span class="nt">-ncmoe</span> 40 <span class="nt">-fa</span> on <span class="nt">-c</span> 131072 <span class="nt">--port</span> 8080
+llama-bench  <span class="nt">-m</span> model.gguf <span class="nt">-ngl</span> 99 <span class="nt">-ncmoe</span> 40 <span class="nt">-fa</span> on <span class="nt">-p</span> 512 <span class="nt">-n</span> 128
+
+<span class="c"># Ollama (same model, its own port)</span>
+ollama run &lt;model&gt;          <span class="c"># OpenAI shim on :11434</span>
+
+<span class="c"># vLLM</span>
+vllm serve &lt;hf-model&gt; <span class="nt">--port</span> 8000
+</code></pre></div></div>
+
+<p>Point one client at each endpoint and compare tok/s and tool-calling quality on your own hardware.</p>
+
+<h2 id="the-practical-takeaway">The practical takeaway</h2>
+
+<p>Run llama.cpp as your daily driver and keep the others as alternatives you can switch to with one endpoint change, because everything here is OpenAI-shaped. My server configs are on <a href="https://github.com/franitel">GitHub</a>. Related: <a href="/ai/2026/12/05/running-a-35b-moe-locally/">Running a 35B MoE locally</a>.</p>
+</span>
+        
+        
+
+        
+        <div class="share">
+          <!-- Go to www.addthis.com/dashboard to customize your tools -->
+          <div class="addthis_sharing_toolbox"></div>
+        </div>
+        
+
+        <div class="tags"><small>
+          <i class="fa fa-tags"></i>
+            llama.cpp, ollama, vllm, local-llm
+        </small></div>
+        <div class="suggest-edit">
+          <p>¿Do you see an error in this article, why do you <a href="https://github.com/franitel/franitel.github.io/tree/master/_posts/2026-12-14-llama-cpp-vs-ollama-vs-vllm.md" target="_blank"> sugest a review?</a></p>
+        </div>
+  
+      </div>
+
+      <div class="content-panel feedback">
+        Tell me what do you think about this article <a href="http://www.twitter.com/">@</a> o deja un comentario mas abajo 
+      </div>
+
+      
+      <div class="content-panel comments">
+        <div id="disqus_thread">
+          <noscript>Please activate Javascript in your brownser to see the <a href="http://disqus.com/?ref_noscript"> comments activated by Disqus</a></noscript>
+          <a href="http://disqus.com" class="dsq-brlink">comments powered by <span class="logo-disqus">Disqus</span></a>
+        </div>
+      </div>
+      
+
+      <div class="content-panel related clearfix">
+        
+        <div class="related-header">
+          <a href="/ai/2026/12/16/speeding-up-local-llms/">Next Reading</a>
+        </div>
+          <div class="title">
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</a>
+          </div>
+          <div class="excerpt">
+             
+              The techniques that actually make local models fast and usable — speculative decoding (MTP, DFlash2), vision (mmproj), MoE offload, and the memory knobs — with measured numbers.
+             
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">... continue reading</a>
+          </div>
+        
+        <hr />
+        <div class="previous previous-next">
+          
+          <p>
+            <a href="/ai/2026/12/10/looped-moe-and-diffusion/">Looped MoE and text diffusion: what's next for local models</a>
+          </p>
+          <p class="date">Publicado en 
+          
+            Diciembre
+            
+            14
+             del 2026</p>
+          
+        </div>
+        <div class="next previous-next">
+          
+          <p>
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</a>
+          </p>
+          <p class="date">Publicado en 
+          
+            Diciembre
+            
+            14
+             del 2026</p>
+          
+        </div>
+      </div>
+
+    </div>
+
+  </div>
+
+</div>
+
+
+<script type="text/javascript">
+/* * * CONFIGURATION VARIABLES: EDIT BEFORE PASTING INTO YOUR WEBPAGE * * */
+function disqus_config() { this.experiment.enable_scroll_container = true; }
+var disqus_shortname = "franitel-github-io"; // required: replace example with your forum shortname
+/* * * DON'T EDIT BELOW THIS LINE * * */
+(function() {
+  var dsq = document.createElement('script'); dsq.type = 'text/javascript'; dsq.async = true;
+  dsq.src = '//' + disqus_shortname + '.disqus.com/embed.js';
+  (document.getElementsByTagName('head')[0] || document.getElementsByTagName('body')[0]).appendChild(dsq);
+})();
+</script>
+
+
+      </div>
+    </div>
+
+    <div class="footer clearfix">
+  <div class="col-md-6">
+    Francisco José Rodríguez Rubio <i class="fa fa-coffee"></i> Personal Blog</a>
+  </div>
+  <div class="col-md-6">
+    Learning Brings Happiness, Sharing Makes a Better World
+  </div>
+</div>
+
+<script src="//code.jquery.com/jquery-1.11.0.min.js"></script>
+<script src="//netdna.bootstrapcdn.com/bootstrap/3.1.1/js/bootstrap.min.js"></script>
+<script src="/js/jquery.mmenu.min.all.js"></script>
+<script src="http://cdnjs.cloudflare.com/ajax/libs/highlight.js/8.1/highlight.min.js"></script>
+<script>hljs.initHighlightingOnLoad();</script>
+<script type="text/javascript">
+   $(document).ready(function() {
+      $("#my-menu").mmenu().on( "closed.mm", function() {
+            $(".menu-button").show();
+         });
+      $(".menu-button").click(function() {
+        $(".menu-button").hide();
+        $("#my-menu").trigger("open.mm");
+      });
+   });
+</script>
+
+
+<script type="text/javascript">
+  var _gaq = _gaq || [];
+  _gaq.push(['_setAccount', 'UA-132425582-1']);
+          _gaq.push(['_trackPageview']);
+  (function () {
+      var ga = document.createElement('script');
+      ga.type = 'text/javascript';
+      ga.async = true;
+      ga.src = ('https:' == document.location.protocol ? 'https://ssl' : 'http://www') + '.google-analytics.com/ga.js';
+
+      var s = document.getElementsByTagName('script')[0];
+      s.parentNode.insertBefore(ga, s);
+  })();
+</script>
+
+
+
+    </body>
+</html>

@@ -5,12 +5,13 @@
 <meta charset="" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Load Balancing with haproxy.</title>
-<meta name="description" content="Un espacio para compartir">
+<meta name="description" content="Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath.">
 
 <link rel="profile" href="http://gmpg.org/xfn/11" />
 <link rel="stylesheet" href="//netdna.bootstrapcdn.com/bootstrap/3.1.1/css/bootstrap.min.css">
 <link rel="stylesheet" href="//netdna.bootstrapcdn.com/font-awesome/4.6.3/css/font-awesome.css">
 <link rel="stylesheet" type="text/css" media="all" href="/css/style.css" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/modern.css?v=7" />
 <link rel="stylesheet" type="text/css" media="all" href="/css/jquery.mmenu.all.css" />
 <link rel="stylesheet" href="/css/highlightjs.piperita.css">
 
@@ -46,7 +47,7 @@
 
     <nav id="my-menu">
   <div>
-    <p>Sysops Blog</p>
+    <p>AI Systems Engineer</p>
     <ul class="pages">
       <li><a href="/"><i class="fa fa-home"></i> Home</a></li>
       <li><a href="/posts/"><i class="fa fa-archive"></i>All Posts</a></li>
@@ -155,6 +156,18 @@
           
             
           
+            
+          
+            
+          
+            
+          
+            
+          
+            
+          
+            
+          
           </ol>
         
         <hr>
@@ -215,14 +228,14 @@ In this next example I’ll show connections made to a single IP address can be 
 
 <h3 id="install-haproxy">Install haproxy.</h3>
 <p>In this case we are going to do the setup in Ubuntu:bionic:</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sudo apt-get update
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>sudo apt-get update
 sudo apt-get install haproxy
 </code></pre></div></div>
 
 <h3 id="configure-haproxycfg">Configure haproxy.cfg</h3>
 
 <p>sudo vim /etc/haproxy/haproxy.cfg</p>
-<div class="highlighter-rouge"><div class="highlight"><pre class="highlight"><code>global
+<div class="language-plaintext highlighter-rouge"><div class="highlight"><pre class="highlight"><code>global
         log     /dev/log    local0
         log     /dev/log    local1 notice
         chroot  /var/lib/haproxy
@@ -304,16 +317,16 @@ this is keeping the session between the client and the final server.</p>
       <div class="content-panel related clearfix">
         
         <div class="related-header">
-          <a href="/openshift/2018/12/15/openshift-deploy-app/">Next Reading</a>
+          <a href="/ai/2026/12/16/speeding-up-local-llms/">Next Reading</a>
         </div>
           <div class="title">
-            <a href="/openshift/2018/12/15/openshift-deploy-app/">Openshift: Create project, Deploy and Expose an APP.</a>
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</a>
           </div>
           <div class="excerpt">
              
-              .
+              The techniques that actually make local models fast and usable — speculative decoding (MTP, DFlash2), vision (mmproj), MoE offload, and the memory knobs — with measured numbers.
              
-            <a href="/openshift/2018/12/15/openshift-deploy-app/">... continue reading</a>
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">... continue reading</a>
           </div>
         
         <hr />

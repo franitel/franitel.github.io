@@ -1,0 +1,337 @@
+<!DOCTYPE html>
+<html lang="es">
+<meta charset="UTF-8">
+    <head>
+<meta charset="" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Looped MoE and text diffusion: what's next for local models</title>
+<meta name="description" content="Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath.">
+
+<link rel="profile" href="http://gmpg.org/xfn/11" />
+<link rel="stylesheet" href="//netdna.bootstrapcdn.com/bootstrap/3.1.1/css/bootstrap.min.css">
+<link rel="stylesheet" href="//netdna.bootstrapcdn.com/font-awesome/4.6.3/css/font-awesome.css">
+<link rel="stylesheet" type="text/css" media="all" href="/css/style.css" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/modern.css?v=7" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/jquery.mmenu.all.css" />
+<link rel="stylesheet" href="/css/highlightjs.piperita.css">
+
+<!-- Favicons generated at http://realfavicongenerator.net/ -->
+<link rel="apple-touch-icon" sizes="57x57" href="/favicons/apple-touch-icon-57x57.png">
+<link rel="apple-touch-icon" sizes="60x60" href="/favicons/apple-touch-icon-60x60.png">
+<link rel="apple-touch-icon" sizes="72x72" href="/favicons/apple-touch-icon-72x72.png">
+<link rel="apple-touch-icon" sizes="76x76" href="/favicons/apple-touch-icon-76x76.png">
+<link rel="apple-touch-icon" sizes="114x114" href="/favicons/apple-touch-icon-114x114.png">
+<link rel="apple-touch-icon" sizes="120x120" href="/favicons/apple-touch-icon-120x120.png">
+<link rel="apple-touch-icon" sizes="144x144" href="/favicons/apple-touch-icon-144x144.png">
+<link rel="apple-touch-icon" sizes="152x152" href="/favicons/apple-touch-icon-152x152.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/favicons/apple-touch-icon-180x180.png">
+<link rel="icon" type="image/png" href="/favicons/favicon-32x32.png" sizes="32x32">
+<link rel="icon" type="image/png" href="/favicons/android-chrome-192x192.png" sizes="192x192">
+<link rel="icon" type="image/png" href="/favicons/favicon-96x96.png" sizes="96x96">
+<link rel="icon" type="image/png" href="/favicons/favicon-16x16.png" sizes="16x16">
+<link rel="manifest" href="/favicons/manifest.json">
+<link rel="shortcut icon" href="/images/avatar.jpg">
+<meta name="msapplication-TileColor" content="#da532c">
+<meta name="msapplication-TileImage" content="/favicons/mstile-144x144.png">
+<meta name="msapplication-config" content="/favicons/browserconfig.xml">
+<meta name="theme-color" content="#ffffff">
+
+
+<!-- Go to www.addthis.com/dashboard to customize your tools -->
+<script type="text/javascript" src="//s7.addthis.com/js/300/addthis_widget.js#pubid=1668b6c5"></script>
+
+</head>
+
+
+    <body>
+
+    <nav id="my-menu">
+  <div>
+    <p>AI Systems Engineer</p>
+    <ul class="pages">
+      <li><a href="/"><i class="fa fa-home"></i> Home</a></li>
+      <li><a href="/posts/"><i class="fa fa-archive"></i>All Posts</a></li>
+      <li><a href="/search/"><i class="fa fa-search"></i>Search</a></li>
+      <li><a href="/about/"><i class="fa fa-user"></i>About</a></li>
+    </ul>
+    <p class="links">
+      
+      
+      
+      <a href="https://github.com/franitel" target="_new"><i class="fa fa-github-alt"></i></a>
+      
+      
+      
+    </p>
+  </div>
+</nav>
+<div class="menu-button" href="#menu"><i class="fa fa-bars"></i></div>
+
+
+    <div class="page-content">
+      <div class="wrap">
+      
+
+<div class="container-fluid single">
+  <div class="row">
+
+    <div itemscope itemtype="http://schema.org/Article" class="col-md-12 article">
+      
+
+      <h1 class="header" itemprop="name">Looped MoE and text diffusion: what's next for local models</h1>
+
+      <div class="author">
+        <small><i>
+          by
+          <span itemprop="author">
+            
+            
+            <span itemprop="author" itemscope itemtype="http://schema.org/Person">
+              <span itemprop="name">Francisco José Rodríguez Rubio</span>
+            </span>
+            
+            
+          </span>,
+          <span itemprop="datePublished" content="2014-08-28">
+            <!-- Snippet para establecer meses a español -->
+            
+            December
+            
+            10
+             , 2026
+          </span>
+          in ai category.
+        </i></small>
+      </div>
+
+      <div class="read-time">
+        <small>
+          2 minuto(s) de lectura
+        </small>
+      </div>
+
+      <div class="content-panel content">
+      
+        <hr>
+        <span itemprop="articleBody"><h2 id="tldr">TL;DR</h2>
+
+<ul>
+  <li><strong>Looped MoE</strong> reuses the same experts across passes: big total size, small active cost per pass (Inkling 2 Mini, Nov 2026).</li>
+  <li><strong>Text diffusion</strong> generates non-autoregressively: latency and parallelism change if quality holds (ZAYA1.5, Dec 2026).</li>
+  <li>Both are open and runnable today, but <strong>research-grade</strong>: test before trusting, and keep a curated MoE + offload as the daily driver.</li>
+</ul>
+
+<p><img src="/images/looped-diffusion.svg" alt="Two experimental directions" /></p>
+
+<h2 id="the-three-releases-at-a-glance">The three releases at a glance</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th>Model</th>
+      <th>Released</th>
+      <th>Size</th>
+      <th>Active</th>
+      <th>License</th>
+      <th>Status for me</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><a href="https://huggingface.co/thinkingmachines/Inkling-2-Mini">Inkling-2-Mini</a></td>
+      <td>Nov 20 2026</td>
+      <td>~26B</td>
+      <td>~5.4B / pass</td>
+      <td>Apache 2.0</td>
+      <td>Try in offload setup; base checkpoint, no agentic benchmarks yet</td>
+    </tr>
+    <tr>
+      <td><a href="https://huggingface.co/Zyphra/ZAYA1.5-8B-Diffusion">ZAYA1.5-8B-Diffusion</a></td>
+      <td>Dec 10 2026</td>
+      <td>8.8B</td>
+      <td>1.3B</td>
+      <td>Open weights</td>
+      <td>Experiment only; vendor-reported numbers</td>
+    </tr>
+    <tr>
+      <td><a href="https://huggingface.co/RadixArk/Qwen4-35B-A3B-Dflash2">Qwen4-35B-A3B-Dflash2</a></td>
+      <td>Dec 3 2026</td>
+      <td>0.4B draft</td>
+      <td>—</td>
+      <td>Apache 2.0</td>
+      <td>Drafter, not a standalone model</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="looped-moe-big-model-small-active-cost">Looped MoE: big model, small active cost</h2>
+
+<p>Inkling 2 Mini is a ~26B MoE where experts are <strong>reused across 3 passes</strong>, with only ~5.4B active parameters per pass and a 512K context window. llama.cpp already carries support for this architecture; check the release notes for the build that added it before expecting it to load.</p>
+
+<p>What it means for you: a 26B-class model with a small active budget is a real candidate for the 8GB VRAM + 32GB RAM offload setup. Two caveats: this checkpoint is the <strong>base</strong> model (not chat-tuned), and no agentic benchmarks are published yet — test before trusting.</p>
+
+<h2 id="text-diffusion-generation-without-autoregression">Text diffusion: generation without autoregression</h2>
+
+<ul>
+  <li><strong>ZAYA1.5-8B-Diffusion</strong> is a self-speculative diffusion model: one set of weights drafts a block with masked diffusion and verifies it autoregressively in the same forward pass. <strong>External numbers (vendor-reported, not measured by me):</strong> ~2.1× faster decode than autoregressive, 61.1% SWE-bench Verified, ~49.5% average over 16 agentic/coding evals.</li>
+  <li><strong>Qwen4-35B-A3B-Dflash2</strong> is a diffusion-head <strong>draft</strong> for the Qwen4 MoE family — speculative decoding, not a standalone model.</li>
+</ul>
+
+<p>Diffusion generation is not token-by-token; it iterates. If the quality holds, latency and parallelism change — but today it is research-grade, not production-grade.</p>
+
+<h2 id="how-i-treat-these">How I treat these</h2>
+
+<ol>
+  <li><strong>Looped MoE</strong> → try it in the offload setup (<code class="language-plaintext highlighter-rouge">-ncmoe</code>), measure tok/s and tool-calling quality before adopting.</li>
+  <li><strong>Diffusion</strong> → experiment only; do not put it in an agentic pipeline yet.</li>
+  <li>Keep the curated reference (Qwen4-35B-A3B Q4 + offload) as the daily driver until a challenger shows real benchmark numbers.</li>
+</ol>
+
+<p>These are the kind of releases worth tracking: new quants, runtime support and benchmarks, all from open-source sources. My configs and notes are on <a href="https://github.com/franitel">GitHub</a>. Related: <a href="/ai/2026/12/05/running-a-35b-moe-locally/">Running a 35B MoE locally</a>.</p>
+</span>
+        
+        
+
+        
+        <div class="share">
+          <!-- Go to www.addthis.com/dashboard to customize your tools -->
+          <div class="addthis_sharing_toolbox"></div>
+        </div>
+        
+
+        <div class="tags"><small>
+          <i class="fa fa-tags"></i>
+            moe, diffusion, local-llm, research
+        </small></div>
+        <div class="suggest-edit">
+          <p>¿Do you see an error in this article, why do you <a href="https://github.com/franitel/franitel.github.io/tree/master/_posts/2026-12-10-looped-moe-and-diffusion.md" target="_blank"> sugest a review?</a></p>
+        </div>
+  
+      </div>
+
+      <div class="content-panel feedback">
+        Tell me what do you think about this article <a href="http://www.twitter.com/">@</a> o deja un comentario mas abajo 
+      </div>
+
+      
+      <div class="content-panel comments">
+        <div id="disqus_thread">
+          <noscript>Please activate Javascript in your brownser to see the <a href="http://disqus.com/?ref_noscript"> comments activated by Disqus</a></noscript>
+          <a href="http://disqus.com" class="dsq-brlink">comments powered by <span class="logo-disqus">Disqus</span></a>
+        </div>
+      </div>
+      
+
+      <div class="content-panel related clearfix">
+        
+        <div class="related-header">
+          <a href="/ai/2026/12/16/speeding-up-local-llms/">Next Reading</a>
+        </div>
+          <div class="title">
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</a>
+          </div>
+          <div class="excerpt">
+             
+              The techniques that actually make local models fast and usable — speculative decoding (MTP, DFlash2), vision (mmproj), MoE offload, and the memory knobs — with measured numbers.
+             
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">... continue reading</a>
+          </div>
+        
+        <hr />
+        <div class="previous previous-next">
+          
+          <p>
+            <a href="/ai/2026/12/05/running-a-35b-moe-locally/">Running a 35B MoE locally on 8GB VRAM and 32GB RAM</a>
+          </p>
+          <p class="date">Publicado en 
+          
+            Diciembre
+            
+            10
+             del 2026</p>
+          
+        </div>
+        <div class="next previous-next">
+          
+          <p>
+            <a href="/ai/2026/12/14/llama-cpp-vs-ollama-vs-vllm/">llama.cpp vs Ollama vs vLLM: choosing your local OpenAI-compatible server</a>
+          </p>
+          <p class="date">Publicado en 
+          
+            Diciembre
+            
+            10
+             del 2026</p>
+          
+        </div>
+      </div>
+
+    </div>
+
+  </div>
+
+</div>
+
+
+<script type="text/javascript">
+/* * * CONFIGURATION VARIABLES: EDIT BEFORE PASTING INTO YOUR WEBPAGE * * */
+function disqus_config() { this.experiment.enable_scroll_container = true; }
+var disqus_shortname = "franitel-github-io"; // required: replace example with your forum shortname
+/* * * DON'T EDIT BELOW THIS LINE * * */
+(function() {
+  var dsq = document.createElement('script'); dsq.type = 'text/javascript'; dsq.async = true;
+  dsq.src = '//' + disqus_shortname + '.disqus.com/embed.js';
+  (document.getElementsByTagName('head')[0] || document.getElementsByTagName('body')[0]).appendChild(dsq);
+})();
+</script>
+
+
+      </div>
+    </div>
+
+    <div class="footer clearfix">
+  <div class="col-md-6">
+    Francisco José Rodríguez Rubio <i class="fa fa-coffee"></i> Personal Blog</a>
+  </div>
+  <div class="col-md-6">
+    Learning Brings Happiness, Sharing Makes a Better World
+  </div>
+</div>
+
+<script src="//code.jquery.com/jquery-1.11.0.min.js"></script>
+<script src="//netdna.bootstrapcdn.com/bootstrap/3.1.1/js/bootstrap.min.js"></script>
+<script src="/js/jquery.mmenu.min.all.js"></script>
+<script src="http://cdnjs.cloudflare.com/ajax/libs/highlight.js/8.1/highlight.min.js"></script>
+<script>hljs.initHighlightingOnLoad();</script>
+<script type="text/javascript">
+   $(document).ready(function() {
+      $("#my-menu").mmenu().on( "closed.mm", function() {
+            $(".menu-button").show();
+         });
+      $(".menu-button").click(function() {
+        $(".menu-button").hide();
+        $("#my-menu").trigger("open.mm");
+      });
+   });
+</script>
+
+
+<script type="text/javascript">
+  var _gaq = _gaq || [];
+  _gaq.push(['_setAccount', 'UA-132425582-1']);
+          _gaq.push(['_trackPageview']);
+  (function () {
+      var ga = document.createElement('script');
+      ga.type = 'text/javascript';
+      ga.async = true;
+      ga.src = ('https:' == document.location.protocol ? 'https://ssl' : 'http://www') + '.google-analytics.com/ga.js';
+
+      var s = document.getElementsByTagName('script')[0];
+      s.parentNode.insertBefore(ga, s);
+  })();
+</script>
+
+
+
+    </body>
+</html>

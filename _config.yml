@@ -1,8 +1,8 @@
 # Site settings
-title: Sysops Blog
+title: AI Systems Engineer
 email: franitel@gmx.com
 
-description: "Un espacio para compartir"
+description: "Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath."
 baseurl: ""
 url: ""
 title_description: "What we know is a drop, what we don't know is an ocean. -Isaac Newton."

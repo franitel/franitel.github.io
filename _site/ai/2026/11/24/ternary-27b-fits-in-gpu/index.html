@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="es">
+<meta charset="UTF-8">
+    <head>
+<meta charset="" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Ternary models: a 27B that fits entirely in your GPU</title>
+<meta name="description" content="Notes from an AI systems engineer: local LLMs, agents, MCP and the sysops underneath.">
+
+<link rel="profile" href="http://gmpg.org/xfn/11" />
+<link rel="stylesheet" href="//netdna.bootstrapcdn.com/bootstrap/3.1.1/css/bootstrap.min.css">
+<link rel="stylesheet" href="//netdna.bootstrapcdn.com/font-awesome/4.6.3/css/font-awesome.css">
+<link rel="stylesheet" type="text/css" media="all" href="/css/style.css" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/modern.css?v=7" />
+<link rel="stylesheet" type="text/css" media="all" href="/css/jquery.mmenu.all.css" />
+<link rel="stylesheet" href="/css/highlightjs.piperita.css">
+
+<!-- Favicons generated at http://realfavicongenerator.net/ -->
+<link rel="apple-touch-icon" sizes="57x57" href="/favicons/apple-touch-icon-57x57.png">
+<link rel="apple-touch-icon" sizes="60x60" href="/favicons/apple-touch-icon-60x60.png">
+<link rel="apple-touch-icon" sizes="72x72" href="/favicons/apple-touch-icon-72x72.png">
+<link rel="apple-touch-icon" sizes="76x76" href="/favicons/apple-touch-icon-76x76.png">
+<link rel="apple-touch-icon" sizes="114x114" href="/favicons/apple-touch-icon-114x114.png">
+<link rel="apple-touch-icon" sizes="120x120" href="/favicons/apple-touch-icon-120x120.png">
+<link rel="apple-touch-icon" sizes="144x144" href="/favicons/apple-touch-icon-144x144.png">
+<link rel="apple-touch-icon" sizes="152x152" href="/favicons/apple-touch-icon-152x152.png">
+<link rel="apple-touch-icon" sizes="180x180" href="/favicons/apple-touch-icon-180x180.png">
+<link rel="icon" type="image/png" href="/favicons/favicon-32x32.png" sizes="32x32">
+<link rel="icon" type="image/png" href="/favicons/android-chrome-192x192.png" sizes="192x192">
+<link rel="icon" type="image/png" href="/favicons/favicon-96x96.png" sizes="96x96">
+<link rel="icon" type="image/png" href="/favicons/favicon-16x16.png" sizes="16x16">
+<link rel="manifest" href="/favicons/manifest.json">
+<link rel="shortcut icon" href="/images/avatar.jpg">
+<meta name="msapplication-TileColor" content="#da532c">
+<meta name="msapplication-TileImage" content="/favicons/mstile-144x144.png">
+<meta name="msapplication-config" content="/favicons/browserconfig.xml">
+<meta name="theme-color" content="#ffffff">
+
+
+<!-- Go to www.addthis.com/dashboard to customize your tools -->
+<script type="text/javascript" src="//s7.addthis.com/js/300/addthis_widget.js#pubid=1668b6c5"></script>
+
+</head>
+
+
+    <body>
+
+    <nav id="my-menu">
+  <div>
+    <p>AI Systems Engineer</p>
+    <ul class="pages">
+      <li><a href="/"><i class="fa fa-home"></i> Home</a></li>
+      <li><a href="/posts/"><i class="fa fa-archive"></i>All Posts</a></li>
+      <li><a href="/search/"><i class="fa fa-search"></i>Search</a></li>
+      <li><a href="/about/"><i class="fa fa-user"></i>About</a></li>
+    </ul>
+    <p class="links">
+      
+      
+      
+      <a href="https://github.com/franitel" target="_new"><i class="fa fa-github-alt"></i></a>
+      
+      
+      
+    </p>
+  </div>
+</nav>
+<div class="menu-button" href="#menu"><i class="fa fa-bars"></i></div>
+
+
+    <div class="page-content">
+      <div class="wrap">
+      
+
+<div class="container-fluid single">
+  <div class="row">
+
+    <div itemscope itemtype="http://schema.org/Article" class="col-md-12 article">
+      
+
+      <h1 class="header" itemprop="name">Ternary models: a 27B that fits entirely in your GPU</h1>
+
+      <div class="author">
+        <small><i>
+          by
+          <span itemprop="author">
+            
+            
+            <span itemprop="author" itemscope itemtype="http://schema.org/Person">
+              <span itemprop="name">Francisco José Rodríguez Rubio</span>
+            </span>
+            
+            
+          </span>,
+          <span itemprop="datePublished" content="2014-08-28">
+            <!-- Snippet para establecer meses a español -->
+            
+            November
+              
+            24
+             , 2026
+          </span>
+          in ai category.
+        </i></small>
+      </div>
+
+      <div class="read-time">
+        <small>
+          2 minuto(s) de lectura
+        </small>
+      </div>
+
+      <div class="content-panel content">
+      
+        <hr>
+        <span itemprop="articleBody"><h2 id="tldr">TL;DR</h2>
+
+<ul>
+  <li>Ternary weights (~1.6 bits per weight) shrink a 27B model to roughly <strong>6 GB</strong>, so it fits <strong>whole</strong> in an 8 GiB card — no offload, no RAM cache, no PCIe bottleneck.</li>
+  <li>Tool-calling survives quantization better than people expect at ~1.6 bpw.</li>
+  <li>Trade-off: <strong>speed and footprint win</strong>; the reasoning ceiling stays below a well-quantized larger MoE.</li>
+</ul>
+
+<p><img src="/images/ternary-fit.svg" alt="Two ways to fit a big model in 8 GiB" /></p>
+
+<h2 id="the-idea">The idea</h2>
+
+<p>Ternary quantization restricts weights to three values (roughly −1, 0, +1), which costs about <strong>1.6 bits per weight</strong> instead of 16. A 27B model drops to roughly <strong>6GB</strong> — small enough to sit <strong>entirely in an 8GB VRAM card</strong>.</p>
+
+<h2 id="the-model-that-proves-it">The model that proves it</h2>
+
+<p><a href="https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF">prism-ml/Ternary-Bonsai-2.5-27B-GGUF</a> (released Nov 24 2026) is the standout example: ~1.33k likes and ~1.5M downloads on Hugging Face (HF counts are ~30-day aggregates, not weekly). The series reports <strong>~76.7 on BFCL v3</strong> — strong agentic/tool-calling quality for a model this size. <strong>Both figures come from the model card / series reports, not from a run I performed.</strong></p>
+
+<h2 id="ternary-vs-moe-offload-which-to-pick">Ternary vs MoE offload: which to pick</h2>
+
+<table>
+  <thead>
+    <tr>
+      <th> </th>
+      <th>Ternary 27B</th>
+      <th>Q4 35B MoE + offload</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td>Footprint</td>
+      <td>~6 GB</td>
+      <td>~14.7 GB (Q4) split VRAM/RAM</td>
+    </tr>
+    <tr>
+      <td>Fits where</td>
+      <td>Whole in 8 GiB VRAM</td>
+      <td>Dense on GPU, experts in RAM</td>
+    </tr>
+    <tr>
+      <td>Bottleneck</td>
+      <td>GPU-bound</td>
+      <td>RAM-bandwidth-bound</td>
+    </tr>
+    <tr>
+      <td>Agentic quality</td>
+      <td>~76.7 BFCL v3 (external)</td>
+      <td>~62.8 BFCL v3 / MCP Atlas (my curated reference)</td>
+    </tr>
+    <tr>
+      <td>Reasoning ceiling</td>
+      <td>Lower</td>
+      <td>Higher</td>
+    </tr>
+    <tr>
+      <td>Extra VRAM needed</td>
+      <td>None</td>
+      <td>Drafter optional (+0.6 GiB MTP)</td>
+    </tr>
+  </tbody>
+</table>
+
+<h2 id="run-it">Run it</h2>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>llama-server <span class="nt">-m</span> Ternary-Bonsai-2.5-27B.gguf <span class="nt">-ngl</span> 99 <span class="nt">-c</span> 131072 <span class="nt">-fa</span> on <span class="nt">--port</span> 8080
+</code></pre></div></div>
+
+<p>No <code class="language-plaintext highlighter-rouge">-ncmoe</code>, no RAM cache: the whole model lives in VRAM, so latency is GPU-bound, not RAM-bound. GGUF means llama.cpp serves it directly, OpenAI-compatible endpoint included.</p>
+
+<h2 id="why-ternary-works-here">Why ternary works here</h2>
+
+<ul>
+  <li>Tool-calling survives quantization better than people expect — structured-output behavior stays usable at ~1.6 bpw.</li>
+  <li>Whole-in-VRAM means the fastest local inference you can get on a consumer card.</li>
+  <li>GGUF distribution means one server line, one endpoint, no vendor lock-in.</li>
+</ul>
+
+<h2 id="caveats">Caveats</h2>
+
+<ul>
+  <li>Ternary is a family, not one model: check whether the checkpoint you grabbed is base or post-trained (chat) before benchmarking.</li>
+  <li>Quality per token is below a well-quantized larger MoE for deep reasoning — ternary wins on speed and footprint, not on ceiling.</li>
+  <li>Verify the model card and the benchmark source before trusting any number; my references are curated snapshots and drift.</li>
+</ul>
+
+<p>Measure it yourself: <code class="language-plaintext highlighter-rouge">llama-bench -m model.gguf -ngl 99 -fa on -p 512 -n 128</code>. A model that fits whole in VRAM should decode well above anything you have to pull from RAM, so the number you get tells you whether the quantization held up. My model picks and configs are on <a href="https://github.com/franitel">GitHub</a>.</p>
+</span>
+        
+        
+
+        
+        <div class="share">
+          <!-- Go to www.addthis.com/dashboard to customize your tools -->
+          <div class="addthis_sharing_toolbox"></div>
+        </div>
+        
+
+        <div class="tags"><small>
+          <i class="fa fa-tags"></i>
+            quantization, ternary, local-llm, huggingface
+        </small></div>
+        <div class="suggest-edit">
+          <p>¿Do you see an error in this article, why do you <a href="https://github.com/franitel/franitel.github.io/tree/master/_posts/2026-11-24-ternary-27b-fits-in-gpu.md" target="_blank"> sugest a review?</a></p>
+        </div>
+  
+      </div>
+
+      <div class="content-panel feedback">
+        Tell me what do you think about this article <a href="http://www.twitter.com/">@</a> o deja un comentario mas abajo 
+      </div>
+
+      
+      <div class="content-panel comments">
+        <div id="disqus_thread">
+          <noscript>Please activate Javascript in your brownser to see the <a href="http://disqus.com/?ref_noscript"> comments activated by Disqus</a></noscript>
+          <a href="http://disqus.com" class="dsq-brlink">comments powered by <span class="logo-disqus">Disqus</span></a>
+        </div>
+      </div>
+      
+
+      <div class="content-panel related clearfix">
+        
+        <div class="related-header">
+          <a href="/ai/2026/12/16/speeding-up-local-llms/">Next Reading</a>
+        </div>
+          <div class="title">
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">Speeding up local LLMs: MTP, DFlash2, mmproj and the rest of the toolkit</a>
+          </div>
+          <div class="excerpt">
+             
+              The techniques that actually make local models fast and usable — speculative decoding (MTP, DFlash2), vision (mmproj), MoE offload, and the memory knobs — with measured numbers.
+             
+            <a href="/ai/2026/12/16/speeding-up-local-llms/">... continue reading</a>
+          </div>
+        
+        <hr />
+        <div class="previous previous-next">
+          
+          <p>
+            <a href="/ai/2025/10/18/mcp-and-agent-skills/">MCP and agent skills: the two halves of an agent's toolbox</a>
+          </p>
+          <p class="date">Publicado en 
+          
+            Noviembre
+              
+            24
+             del 2026</p>
+          
+        </div>
+        <div class="next previous-next">
+          
+          <p>
+            <a href="/ai/2026/12/05/running-a-35b-moe-locally/">Running a 35B MoE locally on 8GB VRAM and 32GB RAM</a>
+          </p>
+          <p class="date">Publicado en 
+          
+            Noviembre
+              
+            24
+             del 2026</p>
+          
+        </div>
+      </div>
+
+    </div>
+
+  </div>
+
+</div>
+
+
+<script type="text/javascript">
+/* * * CONFIGURATION VARIABLES: EDIT BEFORE PASTING INTO YOUR WEBPAGE * * */
+function disqus_config() { this.experiment.enable_scroll_container = true; }
+var disqus_shortname = "franitel-github-io"; // required: replace example with your forum shortname
+/* * * DON'T EDIT BELOW THIS LINE * * */
+(function() {
+  var dsq = document.createElement('script'); dsq.type = 'text/javascript'; dsq.async = true;
+  dsq.src = '//' + disqus_shortname + '.disqus.com/embed.js';
+  (document.getElementsByTagName('head')[0] || document.getElementsByTagName('body')[0]).appendChild(dsq);
+})();
+</script>
+
+
+      </div>
+    </div>
+
+    <div class="footer clearfix">
+  <div class="col-md-6">
+    Francisco José Rodríguez Rubio <i class="fa fa-coffee"></i> Personal Blog</a>
+  </div>
+  <div class="col-md-6">
+    Learning Brings Happiness, Sharing Makes a Better World
+  </div>
+</div>
+
+<script src="//code.jquery.com/jquery-1.11.0.min.js"></script>
+<script src="//netdna.bootstrapcdn.com/bootstrap/3.1.1/js/bootstrap.min.js"></script>
+<script src="/js/jquery.mmenu.min.all.js"></script>
+<script src="http://cdnjs.cloudflare.com/ajax/libs/highlight.js/8.1/highlight.min.js"></script>
+<script>hljs.initHighlightingOnLoad();</script>
+<script type="text/javascript">
+   $(document).ready(function() {
+      $("#my-menu").mmenu().on( "closed.mm", function() {
+            $(".menu-button").show();
+         });
+      $(".menu-button").click(function() {
+        $(".menu-button").hide();
+        $("#my-menu").trigger("open.mm");
+      });
+   });
+</script>
+
+
+<script type="text/javascript">
+  var _gaq = _gaq || [];
+  _gaq.push(['_setAccount', 'UA-132425582-1']);
+          _gaq.push(['_trackPageview']);
+  (function () {
+      var ga = document.createElement('script');
+      ga.type = 'text/javascript';
+      ga.async = true;
+      ga.src = ('https:' == document.location.protocol ? 'https://ssl' : 'http://www') + '.google-analytics.com/ga.js';
+
+      var s = document.getElementsByTagName('script')[0];
+      s.parentNode.insertBefore(ga, s);
+  })();
+</script>
+
+
+
+    </body>
+</html>

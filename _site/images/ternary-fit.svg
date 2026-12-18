@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 380" width="820" height="380" font-family="system-ui, sans-serif">
+  <rect width="820" height="380" fill="#0f1115"/>
+  <text x="410" y="32" fill="#e6e6e6" font-size="17" text-anchor="middle" font-weight="600">Two ways to fit a big model in 8 GiB</text>
+
+  <text x="200" y="66" fill="#7ee0a8" font-size="13" text-anchor="middle" font-weight="600">Ternary 27B - whole in VRAM</text>
+  <rect x="60" y="80" width="280" height="150" rx="8" fill="#16241c" stroke="#2f6b46"/>
+  <text x="200" y="104" fill="#c7d0dd" font-size="11" text-anchor="middle">8 GiB VRAM</text>
+  <rect x="80" y="118" width="240" height="70" rx="6" fill="#2f6b46"/>
+  <text x="200" y="150" fill="#eafff3" font-size="13" text-anchor="middle" font-weight="600">27B ternary ~6 GB</text>
+  <text x="200" y="170" fill="#d3f5e4" font-size="11" text-anchor="middle">~1.6 bpw, no offload</text>
+  <text x="200" y="206" fill="#9aa4b6" font-size="11" text-anchor="middle">GPU-bound latency</text>
+  <text x="200" y="224" fill="#7ee0a8" font-size="11" text-anchor="middle">no PCIe / RAM crossing</text>
+
+  <text x="620" y="66" fill="#d7b3f0" font-size="13" text-anchor="middle" font-weight="600">Q4 35B MoE - experts in RAM</text>
+  <rect x="480" y="80" width="280" height="70" rx="8" fill="#1b2030" stroke="#3b4663"/>
+  <text x="620" y="104" fill="#c7d0dd" font-size="11" text-anchor="middle">8 GiB VRAM: dense + active experts</text>
+  <text x="620" y="126" fill="#9aa4b6" font-size="11" text-anchor="middle">-ngl 99, -ncmoe N</text>
+  <rect x="480" y="160" width="280" height="70" rx="8" fill="#241c2b" stroke="#6b4a7a"/>
+  <text x="620" y="184" fill="#c7d0dd" font-size="11" text-anchor="middle">32 GB RAM: expert pool</text>
+  <text x="620" y="206" fill="#9aa4b6" font-size="11" text-anchor="middle">KV int8, PLE table</text>
+  <text x="620" y="250" fill="#9aa4b6" font-size="11" text-anchor="middle">RAM-bandwidth-bound decode</text>
+
+  <rect x="60" y="290" width="700" height="64" rx="8" fill="#161a24" stroke="#3b4663"/>
+  <text x="410" y="314" fill="#e6e6e6" font-size="12" text-anchor="middle">Ternary: fastest per token, lower reasoning ceiling. MoE offload: higher ceiling, slower.</text>
+  <text x="410" y="336" fill="#8b93a7" font-size="11" text-anchor="middle">Measured on my rig: MoE offload ~62 tok/s baseline, ~104-110 with MTP.</text>
+</svg>

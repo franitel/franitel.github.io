@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 400" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect width="820" height="400" fill="#0f172a"/>
+  <text x="20" y="34" fill="#e2e8f0" font-size="18" font-weight="700">Speculative decoding: more tokens per forward pass</text>
+
+  <text x="20" y="78" fill="#94a3b8" font-size="13">1. Autoregressive (baseline) - one token per pass</text>
+  <rect x="20" y="92" width="120" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="80" y="116" fill="#e2e8f0" font-size="13" text-anchor="middle">LLM forward</text>
+  <line x1="140" y1="112" x2="180" y2="112" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="180" y="92" width="56" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="208" y="116" fill="#cbd5e1" font-size="13" text-anchor="middle">t1</text>
+  <line x1="236" y1="112" x2="276" y2="112" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="276" y="92" width="56" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="304" y="116" fill="#cbd5e1" font-size="13" text-anchor="middle">t2</text>
+  <line x1="332" y1="112" x2="372" y2="112" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="372" y="92" width="56" height="40" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="400" y="116" fill="#cbd5e1" font-size="13" text-anchor="middle">t3</text>
+  <text x="450" y="116" fill="#64748b" font-size="12">3 passes for 3 tokens</text>
+
+  <text x="20" y="176" fill="#94a3b8" font-size="13">2. MTP - built-in heads guess ahead, target verifies in one pass</text>
+  <rect x="20" y="190" width="160" height="46" rx="6" fill="#1e293b" stroke="#38bdf8"/>
+  <text x="100" y="210" fill="#7dd3fc" font-size="13" text-anchor="middle" font-weight="700">MTP heads</text>
+  <text x="100" y="228" fill="#94a3b8" font-size="11" text-anchor="middle">propose t2,t3,t4</text>
+  <line x1="180" y1="213" x2="230" y2="213" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="230" y="190" width="170" height="46" rx="6" fill="#1e293b" stroke="#22c55e"/>
+  <text x="315" y="210" fill="#86efac" font-size="13" text-anchor="middle" font-weight="700">Target verify</text>
+  <text x="315" y="228" fill="#94a3b8" font-size="11" text-anchor="middle">one pass, keep prefix</text>
+  <line x1="400" y1="213" x2="440" y2="213" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="440" y="190" width="120" height="46" rx="6" fill="#1e293b" stroke="#22c55e"/>
+  <text x="500" y="216" fill="#86efac" font-size="13" text-anchor="middle">3 tokens / pass</text>
+
+  <text x="20" y="274" fill="#94a3b8" font-size="13">3. DFlash2 - block-diffusion drafter reads target hidden states</text>
+  <rect x="20" y="288" width="180" height="46" rx="6" fill="#1e293b" stroke="#a78bfa"/>
+  <text x="110" y="308" fill="#c4b5fd" font-size="13" text-anchor="middle" font-weight="700">DFlash2 drafter</text>
+  <text x="110" y="326" fill="#94a3b8" font-size="11" text-anchor="middle">~395M, block of 8</text>
+  <line x1="200" y1="311" x2="240" y2="311" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="240" y="288" width="170" height="46" rx="6" fill="#1e293b" stroke="#22c55e"/>
+  <text x="325" y="308" fill="#86efac" font-size="13" text-anchor="middle" font-weight="700">Target verify</text>
+  <text x="325" y="326" fill="#94a3b8" font-size="11" text-anchor="middle">lossless block</text>
+  <line x1="410" y1="311" x2="450" y2="311" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="450" y="288" width="140" height="46" rx="6" fill="#1e293b" stroke="#22c55e"/>
+  <text x="520" y="314" fill="#86efac" font-size="13" text-anchor="middle">AL ~4.4-4.7</text>
+
+  <text x="20" y="372" fill="#64748b" font-size="12">MTP and DFlash2 are alternatives: pick one drafter per server. Both keep the target's output; only speed changes.</text>
+</svg>

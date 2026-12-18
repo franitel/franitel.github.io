@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 250" font-family="Segoe UI, Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arr" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
+      <path d="M0,0 L6,3 L0,6 Z" fill="#64748b"/>
+    </marker>
+  </defs>
+  <rect width="820" height="250" fill="#0f172a"/>
+  <text x="20" y="34" fill="#e2e8f0" font-size="18" font-weight="700">mmproj: a vision model is two GGUF files</text>
+
+  <rect x="20" y="60" width="110" height="60" rx="6" fill="#1e293b" stroke="#334155"/>
+  <text x="75" y="94" fill="#cbd5e1" font-size="13" text-anchor="middle">Image</text>
+  <line x1="130" y1="90" x2="170" y2="90" stroke="#64748b" marker-end="url(#arr)"/>
+
+  <rect x="170" y="60" width="170" height="60" rx="6" fill="#1e293b" stroke="#38bdf8"/>
+  <text x="255" y="86" fill="#7dd3fc" font-size="13" text-anchor="middle">Vision encoder</text>
+  <text x="255" y="104" fill="#94a3b8" font-size="11" text-anchor="middle">CLIP / ViT tower</text>
+  <line x1="340" y1="90" x2="380" y2="90" stroke="#64748b" marker-end="url(#arr)"/>
+
+  <rect x="380" y="60" width="150" height="60" rx="6" fill="#1e293b" stroke="#38bdf8"/>
+  <text x="455" y="86" fill="#7dd3fc" font-size="13" text-anchor="middle">Projector</text>
+  <text x="455" y="104" fill="#94a3b8" font-size="11" text-anchor="middle">into LLM token space</text>
+  <line x1="530" y1="90" x2="570" y2="90" stroke="#64748b" marker-end="url(#arr)"/>
+
+  <rect x="570" y="60" width="110" height="60" rx="6" fill="#1e293b" stroke="#22c55e"/>
+  <text x="625" y="94" fill="#86efac" font-size="13" text-anchor="middle">LLM</text>
+  <line x1="680" y1="90" x2="720" y2="90" stroke="#64748b" marker-end="url(#arr)"/>
+  <rect x="720" y="60" width="70" height="60" rx="6" fill="#1e293b" stroke="#22c55e"/>
+  <text x="755" y="94" fill="#86efac" font-size="13" text-anchor="middle">Text</text>
+
+  <text x="20" y="156" fill="#94a3b8" font-size="13">Encoder + projector ship as the mmproj GGUF; the language model is the other GGUF. They must match the same architecture.</text>
+  <text x="20" y="180" fill="#64748b" font-size="12">Budget: projector ~0.6-2.5 GB; one image can expand to 256-2000+ context tokens. Keep -c large and -ctk q8_0.</text>
+  <text x="20" y="204" fill="#64748b" font-size="12">Flags: -hf auto-loads it; --mmproj for local files; --no-mmproj-offload keeps it on CPU when VRAM is tight.</text>
+</svg>
